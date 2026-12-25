@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>How VALUS Works · DCF Stock Valuation Explained · VALUS</title>
-  <meta name="description" content="How the VALUS educational stock valuation tool works: DCF model inputs, intrinsic value estimation, margin of safety, sector growth ceilings, and the verdict tiers explained in plain English."/>
+  <title>How VALUS works · what a stock looks worth, and why</title>
+  <meta name="description" content="Search a stock, see a fair value range, change the four assumptions behind it, and see what today's price needs. A short guide to VALUS."/>
   <link rel="canonical" href="/how-it-works"/>
   <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}"/>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap" rel="stylesheet"/>
@@ -26,56 +26,50 @@
 <article class="page__sheet">
 
   <h1>How VALUS works</h1>
-  <p class="tagline">A plain-English walkthrough of what happens when you search a ticker. Educational only, VALUS is not investment advice.</p>
+  <p class="tagline">Search a stock and VALUS tells you what the company looks worth, shows the four numbers behind that, and lets you change them.</p>
 
   <section>
-    <h2>What is a DCF valuation?</h2>
-    <p>A discounted cash flow (DCF) model estimates what a business is worth today by projecting the cash it will generate over the next 10 years and discounting those future cash flows back to the present using a required rate of return (WACC). The total of all discounted future cash flows, plus a terminal value capturing everything beyond year 10, is the company's <strong>intrinsic value</strong>. Divided by shares outstanding, that becomes a per-share fair value you can compare to the current price.</p>
+    <h2>What you see</h2>
+    <p><strong>A range, not just a number.</strong> Nobody can know the exact value of a company. The glass on the chart is the range VALUS thinks is fair, and the line is the price over the past year. If the line runs through the glass, the price looks fair.</p>
+    <p><strong>A verdict.</strong> From Deeply Undervalued to Deeply Overvalued. It compares VALUS's estimate with today's price. It does not tell you to buy or sell.</p>
+    <p><strong>Confidence.</strong> High, moderate or low. A steady company with years of accounts scores high. A company that is losing money scores low, and you should trust the estimate less.</p>
   </section>
 
   <section>
-    <h2>How VALUS estimates fair value</h2>
+    <h2>The four numbers</h2>
+    <ul>
+      <li><strong>Sales growth:</strong> how fast sales grow each year for five years.</li>
+      <li><strong>Profit margin:</strong> how much of each dollar of sales is left as profit.</li>
+      <li><strong>Discount rate:</strong> the yearly return worth asking for, given the risk. A higher rate makes future cash worth less today.</li>
+      <li><strong>Long-run growth:</strong> how fast the company grows for ever after year ten.</li>
+    </ul>
+    <p>VALUS starts each one from the company's accounts and analysts' sales forecasts, and tells you which. Move a slider and the value changes straight away.</p>
+  </section>
+
+  <section>
+    <h2>A good way to use it</h2>
     <ol>
-      <li><strong>Pull free cash flow.</strong> VALUS reads the company's reported FCF from Yahoo Finance.</li>
-      <li><strong>Project 10 years of growth.</strong> Two-stage growth, a higher near-term rate that fades into a lower mature rate. Each stage is capped by a sector-aware growth ceiling so high-flyers can't compound at 30% forever.</li>
-      <li><strong>Discount with WACC.</strong> Each year's projected FCF is discounted back to today using the weighted average cost of capital.</li>
-      <li><strong>Add terminal value.</strong> Years 11+ get capped by a terminal growth rate (default 3%) and discounted in.</li>
-      <li><strong>Reality reconciliation.</strong> The model output is sanity-checked against analyst consensus and adjusted for cash on the balance sheet.</li>
-      <li><strong>Reverse-DCF.</strong> VALUS also computes the implied growth rate the current price requires, if a company has to compound at 22% for a decade just to justify today's price, that's a flag.</li>
+      <li>Look at what today's price needs. If it needs sales to grow 25% a year, ask whether you believe that.</li>
+      <li>Change the number you disagree with. You may know something the accounts do not.</li>
+      <li>Try the cautious case. If the stock still looks fairly priced, there is room to be wrong.</li>
     </ol>
   </section>
 
   <section>
-    <h2>What is margin of safety?</h2>
-    <p>Margin of safety is the gap between intrinsic value and current price, expressed as a percentage. A +30% margin of safety means VALUS estimates the stock is trading 30% below fair value. A −20% MOS means it's trading 20% above. The bigger the gap, the more buffer there is if the model's growth assumptions don't materialize. Benjamin Graham popularized the concept in <em>The Intelligent Investor</em>; it's the foundation of value investing.</p>
+    <h2>What it cannot do</h2>
+    <p>VALUS reads accounts. It is slow to notice a new product, a lawsuit or a change of boss, and it is usually too low for companies building something that does not earn money yet. When it cannot give an honest number, it says Not valued.</p>
+    <p>It is for learning and is not financial advice.</p>
   </section>
 
   <section>
-    <h2>The verdict tiers</h2>
-    <p>VALUS labels every stock with one of six verdict tiers based on margin of safety: <strong>Deeply Undervalued</strong> (MOS ≥ +40%), <strong>Undervalued</strong> (+15 to +40%), <strong>Fairly Valued</strong> (−10 to +15%), <strong>Modestly Overvalued</strong> (−10 to −25%), <strong>Overvalued</strong> (−25 to −50%), and <strong>Speculative</strong> (&lt; −50%, or implied growth far above the sector ceiling). These describe how VALUS's fair-value estimate compares with today's price, not buy/sell signals.</p>
-  </section>
-
-  <section>
-    <h2>Why outputs are educational only</h2>
-    <p>DCF models are a useful framework, not a crystal ball. They depend on assumptions about growth, discount rates, and terminal values, change any of those and the answer moves. VALUS shows you the math and the assumptions transparently so you can build your own intuition, but no model can capture management quality, competitive moats, regulatory risk, or every macro variable. Use the output as one input alongside qualitative research, your own conviction, and (when in doubt) a licensed financial advisor.</p>
-  </section>
-
-  <section>
-    <h2>Data source</h2>
-    <p>Price, financial statements, and analyst consensus come from Yahoo Finance via the open-source <code>yfinance</code> library. SEC EDGAR provides 25-year revenue history and insider activity. There may be a several-minute lag versus real-time market data, and yfinance's coverage of foreign-listed names is uneven.</p>
-  </section>
-
-  <section>
-    <h2>Limitations</h2>
+    <h2>Go further</h2>
     <ul>
-      <li>Pre-revenue, distressed, or highly cyclical companies often produce unreliable DCF outputs, VALUS flags these where it can but isn't perfect.</li>
-      <li>The model assumes the next 10 years look something like a smoothed extrapolation of the last few; structural breaks (regulation, technology shifts, macro regime changes) will surprise it.</li>
-      <li>Financials reported in non-USD currencies are normalized at current rates and may drift over time.</li>
-      <li>Banks and insurance companies are inherently hard to DCF, VALUS shows results but treat them with extra skepticism.</li>
+      <li><a href="/methodology">The full method</a>, with every rule and formula</li>
+      <li><a href="/docs">Use VALUS from an AI assistant</a></li>
+      <li><a href="/learn/dcf-valuation">What a discounted cash flow valuation is</a></li>
+      <li><a href="/learn/margin-of-safety">What margin of safety means</a></li>
     </ul>
   </section>
-
-  <p><a href="/methodology">Read the full methodology →</a></p>
 
 </article>
 </main>

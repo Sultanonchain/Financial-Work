@@ -2,25 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
-  <title>{{ ticker }} Stock Valuation · DCF Intrinsic Value & Margin of Safety · VALUS</title>
-  <meta name="description" content="{{ ticker }} ({{ company_name }}) DCF valuation: 10-year intrinsic value model, margin of safety, and reverse-DCF implied growth. Free educational stock research from VALUS, not investment advice."/>
-  <link rel="canonical" href="/stocks/{{ ticker_lower }}"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>{{ ticker }} fair value{% if b %}: what {{ b.name }} looks worth{% endif %} · VALUS</title>
+  <meta name="description" content="{% if b %}{{ b.summary }}{% else %}What {{ ticker }} looks worth: a fair value range, the assumptions behind it, and what today's price needs. Free, no sign-in.{% endif %}"/>
+  <link rel="canonical" href="/stocks/{{ ticker|lower }}"/>
+  <link rel="alternate" type="text/markdown" href="/stocks/{{ ticker|lower }}.md" title="This page as plain text"/>
+  <link rel="alternate" type="application/json" href="/api/v1/valuation/{{ ticker }}" title="This page as JSON"/>
+  <meta property="og:title" content="{{ ticker }} fair value · VALUS"/>
+  <meta property="og:description" content="{% if b %}{{ b.summary }}{% else %}What {{ ticker }} looks worth, with every assumption shown.{% endif %}"/>
+  <meta property="og:type" content="website"/>
   <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}"/>
-  <link rel="manifest" href="/static/manifest.webmanifest"/>
-  <meta name="theme-color" content="#ffffff"/>
-  <meta name="color-scheme" content="light"/>
-  <meta name="apple-mobile-web-app-capable" content="yes"/>
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
-  <meta name="apple-mobile-web-app-title" content="VALUS"/>
-  <link rel="apple-touch-icon" href="/static/icon.svg"/>
-  <link rel="icon" href="/static/icon.svg" type="image/svg+xml"/>
-  <link rel="preconnect" href="https://fonts.googleapis.com"/>
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap" rel="stylesheet"/>
-  {% if jsonld %}
-  <script type="application/ld+json">{{ jsonld | safe }}</script>
-  {% endif %}
+  {% if jsonld %}<script type="application/ld+json">{{ jsonld|safe }}</script>{% endif %}
   <script defer src="/_vercel/insights/script.js"></script>
   <script>
     window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
@@ -35,7 +28,7 @@
 
 {% include '_page_header.html' %}
 
-<main class="container page page--wide">
+<main class="container page">
 <article class="page__sheet">
 
   <nav class="page-crumbs" aria-label="Breadcrumb">
@@ -46,75 +39,58 @@
     <span>{{ ticker }}</span>
   </nav>
 
-  <h1>
-    {{ company_name }} ({{ ticker }}), DCF Valuation
-  </h1>
-  <p class="tagline">
-    {% if sector %}{{ sector }} · {% endif %}10-year discounted cash flow model with intrinsic value estimate, margin of safety, and reverse-DCF sanity check. Educational only, not investment advice.
-  </p>
+  <h1>{% if b %}{{ b.name }}{% else %}{{ ticker }}{% endif %}</h1>
+  <p class="tagline">{% if b %}{{ b.summary }}{% else %}Open {{ ticker }} to see what it looks worth, the four assumptions behind the estimate, and what today's price needs.{% endif %}</p>
+  <p><a class="search-btn" href="/?t={{ ticker }}">{% if b and b.fair_value %}Open it with sliders{% else %}Open {{ ticker }}{% endif %}</a></p>
 
-  {% if has_valuation %}
-  <section class="page-panel">
-    <div class="page-stats">
-      <div>
-        <div class="page-stats__label">Current price</div>
-        <div class="page-stats__value">${{ '%.2f' | format(price) }}</div>
-      </div>
-      {% if iv is not none %}
-      <div>
-        <div class="page-stats__label">Intrinsic value</div>
-        <div class="page-stats__value">${{ '%.2f' | format(iv) }}</div>
-      </div>
-      {% endif %}
-      {% if mos is not none %}
-      <div>
-        <div class="page-stats__label">Margin of safety</div>
-        <div class="page-stats__value{{ ' text-positive' if mos > 5 else (' text-negative' if mos < -5 else '') }}">{{ '%+.1f' | format(mos) }}%</div>
-      </div>
-      {% endif %}
-      {% if tier_label %}
-      <div>
-        <div class="page-stats__label">VALUS verdict</div>
-        <div class="page-stats__value">{{ tier_label }}</div>
-      </div>
-      {% endif %}
-    </div>
-    <div class="page-stats__note">
-      VALUS estimates {{ ticker }}'s fair value using a 10-year discounted cash flow model with sector-aware growth ceilings, reality reconciliation against analyst consensus, and a reverse-DCF check on the implied growth required to justify today's price.
-      {% if mos is not none %}
-        At ${{ '%.2f' | format(price) }} versus an estimated intrinsic value of ${{ '%.2f' | format(iv) }}, the margin of safety is {{ '%+.1f' | format(mos) }}%.
-      {% endif %}
-    </div>
-    <div>
-      <a href="/?t={{ ticker }}" class="search-btn">Open full {{ ticker }} analysis →</a>
-    </div>
-  </section>
-  {% else %}
-  <section class="page-panel">
-    <p>Live {{ ticker }} valuation refreshes every few minutes from market data.</p>
-    <a href="/?t={{ ticker }}" class="search-btn">Run {{ ticker }} DCF model →</a>
-  </section>
+  {% if b and b.fair_value %}
+  <h2>What it looks worth</h2>
+  <div class="table-wrap"><table class="dt">
+    <thead><tr><td></td><th scope="col">Per share</th><th scope="col">Against the price</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Low case</th><td>{{ money(whole(b.fair_value.low), b.currency) }}</td><td>{{ pct(gap(b.fair_value.low, b.price), true)|replace('-', '−') }}</td></tr>
+      <tr><th scope="row"><strong>VALUS's estimate</strong></th><td><strong>{{ money(whole(b.fair_value.per_share), b.currency) }}</strong></td><td><strong>{{ pct(b.fair_value.difference_from_price_pct, true)|replace('-', '−') }}</strong></td></tr>
+      <tr><th scope="row">High case</th><td>{{ money(whole(b.fair_value.high), b.currency) }}</td><td>{{ pct(gap(b.fair_value.high, b.price), true)|replace('-', '−') }}</td></tr>
+      <tr><th scope="row">Price</th><td>{{ money(b.price, b.currency) }}</td><td></td></tr>
+    </tbody>
+  </table></div>
+
+  <h2>The four assumptions</h2>
+  <div class="table-wrap"><table class="dt">
+    <thead><tr><td></td><th scope="col">VALUS</th><th scope="col">Low case</th><th scope="col">High case</th></tr></thead>
+    <tbody>
+      {% for a in b.assumptions %}
+      <tr><th scope="row">{{ a.name }}</th><td><strong>{{ pct(a.value_pct) }}</strong></td><td>{{ pct(a.low_case_pct) }}</td><td>{{ pct(a.high_case_pct) }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  <p>{{ b.price_needs.meaning }}</p>
+
+  <h2>Confidence: {{ b.confidence.level }}</h2>
+  <ul>
+    {% for x in b.confidence['for'] + b.confidence['against'] %}<li>{{ x }}</li>{% endfor %}
+    {% for x in b.notes %}<li>{{ x }}</li>{% endfor %}
+  </ul>
   {% endif %}
 
-  <section>
-    <h2>How VALUS values {{ ticker }}</h2>
-    <p>
-      Every {{ ticker }} valuation begins with the company's reported free cash flow, then projects ten years of growth using a sector-aware ceiling so highflyers can't compound forever. A WACC discount brings those flows back to today, a terminal value caps long-run growth, and a reverse-DCF tells you what growth rate the current price would require, a sanity check on whether the market is paying for execution that's actually plausible.
-    </p>
-    <p>
-      The verdict tier (Deeply Undervalued, Undervalued, Fairly Valued, Modestly Overvalued, Overvalued, Speculative) reflects the gap between intrinsic value and price, not a buy/sell signal. <a href="/methodology">Read the full methodology →</a>
-    </p>
-  </section>
+  {% if not b %}
+  <h2>What VALUS shows for {{ ticker }}</h2>
+  <ul>
+    <li>A fair value per share, with a low and a high case.</li>
+    <li>The four assumptions that decide it. You can change any of them.</li>
+    <li>How fast the company would have to grow for today's price to be right.</li>
+    <li>How confident the estimate is, and why.</li>
+  </ul>
+  {% endif %}
 
-  <section>
-    <h2>Learn the concepts</h2>
-    <ul>
-      <li><a href="/learn/dcf-valuation">What is a DCF valuation?</a></li>
-      <li><a href="/learn/intrinsic-value">What does intrinsic value mean?</a></li>
-      <li><a href="/learn/margin-of-safety">What is margin of safety?</a></li>
-      <li><a href="/how-it-works">How VALUS works</a></li>
-    </ul>
-  </section>
+  <h2>Read more</h2>
+  <ul>
+    <li><a href="/how-it-works">How VALUS works</a></li>
+    <li><a href="/methodology">The full method</a></li>
+    <li><a href="/stocks/{{ ticker|lower }}.md">This page as plain text, for AI assistants</a></li>
+  </ul>
+
+  <p class="closing">{% if when %}Worked out {{ when }}. {% endif %}VALUS is for learning and is not financial advice. Estimates come from public data and can be wrong.</p>
 
 </article>
 </main>

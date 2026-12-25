@@ -3,9 +3,10 @@
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>VALUS Methodology · DCF Model, WACC, Terminal Growth, Reverse-DCF</title>
-  <meta name="description" content="Detailed methodology for the VALUS DCF stock valuation model: free cash flow inputs, two-stage growth projection, sector growth ceilings, WACC, terminal growth, reverse-DCF implied growth, confidence flags, and verdict tier assignment."/>
+  <title>Methodology · how VALUS works out what a stock is worth</title>
+  <meta name="description" content="The whole VALUS method in plain words: the cash flow model, where its four assumptions come from, banks and property trusts, the range, the verdicts and what it gets wrong."/>
   <link rel="canonical" href="/methodology"/>
+  <link rel="alternate" type="text/markdown" href="/methodology.md" title="This page as plain text"/>
   <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}"/>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap" rel="stylesheet"/>
   <script defer src="/_vercel/insights/script.js"></script>
@@ -26,60 +27,27 @@
 <article class="page__sheet">
 
   <h1>Methodology</h1>
-  <p class="tagline">Every assumption VALUS makes when pricing a stock, in detail. Educational only, not investment advice.</p>
+  <p class="tagline">How VALUS works out what a company is worth, and where it can go wrong. Version {{ version }}.</p>
 
-  <section>
-    <h2>DCF model</h2>
-    <p>
-      VALUS uses a two-stage discounted free cash flow model with a 10-year explicit projection window and a Gordon growth terminal value. The base equation:
-    </p>
-    <pre>IV = Σ (FCF_t / (1+WACC)^t) for t=1..10
-   + (FCF_10 × (1+g_term) / (WACC − g_term)) / (1+WACC)^10
-   + Net cash on balance sheet</pre>
-    <p>Each year's projected free cash flow grows at a stage-specific rate (stage 1 = years 1-5, stage 2 = years 6-10), discounted back to today using WACC, then summed.</p>
+  <nav class="page-toc" aria-label="On this page">
+    {% for id, title, _ in sections %}<a href="#{{ id }}">{{ title }}</a>{% endfor %}
+  </nav>
+
+  {% for id, title, blocks in sections %}
+  <section id="{{ id }}">
+    <h2>{{ title }}</h2>
+    {% for b in blocks %}
+    {% if b[0] == 'p' %}<p>{{ inline(b[1]) }}</p>
+    {% elif b[0] == 'code' %}<pre>{{ b[1] }}</pre>
+    {% elif b[0] == 'list' %}<ul>{% for x in b[1] %}<li>{{ inline(x) }}</li>{% endfor %}</ul>
+    {% elif b[0] == 'table' %}<div class="table-wrap"><table class="dt dt--text">
+      <thead><tr>{% for h in b[1] %}<th scope="col">{{ h }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for r in b[2] %}<tr>{% for c in r %}{% if loop.first %}<th scope="row">{{ c }}</th>{% else %}<td>{{ c }}</td>{% endif %}{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+    {% endif %}
+    {% endfor %}
   </section>
-
-  <section>
-    <h2>Free cash flow input</h2>
-    <p>VALUS uses trailing free cash flow as reported by Yahoo Finance (operating cash flow minus capital expenditure). For companies with volatile FCF, the model uses a smoothed average across the most recent reported years rather than a single noisy data point.</p>
-  </section>
-
-  <section>
-    <h2>WACC (discount rate)</h2>
-    <p>The weighted average cost of capital combines the company's after-tax cost of debt and its cost of equity (estimated via CAPM). Defaults to a sector-typical value when components aren't reliably available. Users can override WACC interactively from the Customize panel.</p>
-  </section>
-
-  <section>
-    <h2>Terminal growth</h2>
-    <p>Capped at 3% by default, the long-run rate at which a mature company can grow without exceeding global GDP growth indefinitely. Adjustable from 1% to 5% in the Customize panel.</p>
-  </section>
-
-  <section>
-    <h2>Sector-aware growth ceilings</h2>
-    <p>A semiconductor company can plausibly compound at 18% for a few years; a regulated utility cannot. VALUS caps stage 1 and stage 2 growth rates at sector-specific ceilings, derived from observed long-term growth distributions. This prevents the model from extrapolating one good year into a fantasy outcome, the most common DCF failure mode.</p>
-  </section>
-
-  <section>
-    <h2>Reverse DCF (implied growth)</h2>
-    <p>In addition to the forward DCF, VALUS solves for the constant growth rate that would make intrinsic value equal the current price, the "implied growth" the market is pricing in. If a stock trades at a price requiring 25% annual growth for a decade and the sector ceiling is 12%, the verdict tier flags it as "Speculative." Reverse-DCF is the single most useful sanity check on whether today's price is plausible.</p>
-  </section>
-
-  <section>
-    <h2>Confidence flags</h2>
-    <p>VALUS surfaces low-confidence warnings when the inputs are unreliable: negative or volatile FCF, missing share count, recent IPO with limited history, or financials in a currency yfinance can't fully normalize. Treat the IV with extra skepticism in those cases.</p>
-  </section>
-
-  <section>
-    <h2>Verdict tier assignment</h2>
-    <p>After computing margin of safety, VALUS bins the result into one of six verdict tiers (Deeply Undervalued through Speculative). For a small set of strategic assets (defense primes, CHIPS Act recipients, DOE-backed projects), VALUS attaches an explanatory note when the market appears to be discounting a government-backstopped franchise that a pure cash-flow model does not capture. The note is commentary only: it does not change the verdict tier and does not adjust the fair value.</p>
-  </section>
-
-  <section>
-    <h2>Reality reconciliation</h2>
-    <p>After the raw DCF runs, VALUS blends the result with consensus analyst price targets where they exist, weighted by data quality. This dampens cases where a single noisy FCF data point would otherwise swing IV wildly.</p>
-  </section>
-
-  <p><a href="/how-it-works">← Back to How it works</a></p>
+  {% endfor %}
 
 </article>
 </main>

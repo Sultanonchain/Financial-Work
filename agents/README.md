@@ -192,7 +192,13 @@ count or net debt is conservative. On MU (2026-09-14) the model had labelled
 both a stale FCF base and an overstated share count "aggressive" while its
 reasoning said each understated value.
 
-## Engine inputs that look unreconciled (open, not fixed)
+## Engine inputs that look unreconciled (fixed by model version 3)
+
+`valuation.py` replaced the engine described here. The value on the page is now
+the model's own result: no analyst target, clamp, floor or blend is applied after
+it, and `dcf_recompute_basis.base_iv` is the displayed value. `iv_confidence` and
+`dcf_confidence` now say the same thing. The notes below are kept because the
+assembler advice still holds and the fixtures still come from that run.
 
 From the 2026-09-14 smoke run (`scratch/smoke-2026-09-14/<TICKER>/analyze.json`
 against the key figures). Decide before wiring the agents into Flask.

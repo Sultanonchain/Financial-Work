@@ -1,13 +1,9 @@
 /* ══════════════════════════════════════════════════════════════════════════
    glass.js: the parts of the VALUS glass that CSS cannot do alone
 
-   1. Refraction   the header bends what scrolls behind its lower edge, like a
-                   real pane.  Chromium only (it is the one engine that accepts
-                   an SVG filter in backdrop-filter); everyone else keeps the
-                   plain blur from style.css.
-   2. View state   body.is-viewing while a result, an error or the loading
+   1. View state   body.is-viewing while a result, an error or the loading
                    skeleton is open, so the home page folds to its search box.
-   3. The lens     ValusGlass.lens(): a year of prices printed on a ruled
+   2. The lens     ValusGlass.lens(): a year of prices printed on a ruled
                    scale, with the fair-value range laid over it as a pane of
                    clear acrylic.
 
@@ -17,47 +13,7 @@
 (function () {
   "use strict";
 
-  var NS = "http://www.w3.org/2000/svg";
-  var mq = function (q) { return !!(window.matchMedia && window.matchMedia(q).matches); };
-
-  /* ── 1. Refraction ─────────────────────────────────────────────────────── */
-
-  var canRefract =
-    !!(window.CSS && CSS.supports && CSS.supports("backdrop-filter", "url(#a)")) &&
-    !!window.chrome &&
-    !mq("(prefers-reduced-transparency: reduce)") &&
-    !mq("(max-width: 820px)");          // phones keep the cheaper blur
-
-  var defs = null, uid = 0;
-
-  // A displacement map for a rounded rectangle.  Red shifts x, green shifts y;
-  // mid-grey is "leave alone".  Only the bezel moves, and it moves toward the
-  // middle of the pane, which is what a convex edge does to light.
-  function bezelMap(w, h, radius, bezel) {
-    var c = document.createElement("canvas");
-    c.width = w; c.height = h;
-    var g = c.getContext("2d"), img = g.createImageData(w, h), d = img.data;
-    var hw = w / 2, hh = h / 2, r = Math.min(radius, hw, hh);
-    for (var y = 0; y < h; y++) {
-      for (var x = 0; x < w; x++) {
-        var px = x + 0.5 - hw, py = y + 0.5 - hh;
-        var qx = Math.abs(px) - (hw - r), qy = Math.abs(py) - (hh - r);
-        var ox = Math.max(qx, 0), oy = Math.max(qy, 0), len = Math.hypot(ox, oy);
-        var inside = -(len + Math.min(Math.max(qx, qy), 0) - r);   // px from the rim
-        var nx = 0, ny = 0;
-        if (len > 0) { nx = ox / len; ny = oy / len; }
-        else if (qx > qy) { nx = 1; } else { ny = 1; }
-        var t = Math.max(0, Math.min(1, 1 - inside / bezel));
-        var k = t * t * (3 - 2 * t);
-        var i = (y * w + x) * 4;
-        d[i]     = 128 - Math.sign(px) * nx * k * 127;
-        d[i + 1] = 128 - Math.sign(py) * ny * k * 127;
-        d[i + 2] = 128; d[i + 3] = 255;
-      }
-    }
-    g.putImageData(img, 0, 0);
-    return c.toDataURL();
-  }
+  var NS = "http://www.w3.org/2000/svg", uid = 0;
 
   function el(name, attrs, parent) {
     var e = document.createElementNS(NS, name);
@@ -66,37 +22,7 @@
     return e;
   }
 
-  function refract(pane) {
-    var w = Math.round(pane.offsetWidth), h = Math.round(pane.offsetHeight);
-    if (w < 40 || h < 24 || (pane._w === w && pane._h === h)) return;
-    pane._w = w; pane._h = h;
-    if (!defs) {
-      var svg = el("svg", { width: 0, height: 0, "aria-hidden": "true", style: "position:absolute" }, document.body);
-      defs = el("defs", {}, svg);
-    }
-    var id = "glass-" + (++uid);
-    var f = el("filter", { id: id, x: 0, y: 0, width: w, height: h, filterUnits: "userSpaceOnUse",
-                           primitiveUnits: "userSpaceOnUse", "color-interpolation-filters": "sRGB" }, defs);
-    el("feImage", { href: bezelMap(w, h, parseFloat(getComputedStyle(pane).borderTopLeftRadius) || 0, 14),
-                    x: 0, y: 0, width: w, height: h, result: "map", preserveAspectRatio: "none" }, f);
-    el("feGaussianBlur", { "in": "SourceGraphic", stdDeviation: 9, result: "soft" }, f);
-    el("feDisplacementMap", { "in": "soft", in2: "map", scale: 34, xChannelSelector: "R", yChannelSelector: "G" }, f);
-    pane.style.backdropFilter = "url(#" + id + ") saturate(1.3)";
-    if (pane._f) pane._f.remove();
-    pane._f = f;
-  }
-
-  function setupRefraction() {
-    if (!canRefract || document.documentElement.classList.contains("hc-on")) return;
-    var timer = null;
-    var ro = new ResizeObserver(function (entries) {
-      clearTimeout(timer);
-      timer = setTimeout(function () { entries.forEach(function (e) { refract(e.target); }); }, 90);
-    });
-    document.querySelectorAll(".glass-lens").forEach(function (p) { refract(p); ro.observe(p); });
-  }
-
-  /* ── 2. View state ─────────────────────────────────────────────────────── */
+  /* ── 1. View state ─────────────────────────────────────────────────────── */
 
   function setupViewState() {
     var open = ["results", "loading", "error", "etfHero", "btcHero"]
@@ -114,14 +40,16 @@
     sync();
   }
 
-  /* ── 3. The lens ───────────────────────────────────────────────────────── */
+  /* ── 2. The lens ───────────────────────────────────────────────────────── */
 
   function money(v) {
     return "$" + v.toLocaleString("en-US", v >= 1000
       ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
-  function whole(v) {
-    return "$" + v.toLocaleString("en-US", { maximumFractionDigits: v < 10 ? 2 : 0 });
+  // `step` is the gap to the next label: under $1 apart they need cents.
+  function whole(v, step) {
+    var d = step && step < 1 ? 2 : v < 10 ? 2 : 0;
+    return "$" + v.toLocaleString("en-US", { minimumFractionDigits: step && step < 1 ? 2 : 0, maximumFractionDigits: d });
   }
   function dateText(iso, opts) {
     var d = new Date(iso + "T12:00:00Z");
@@ -299,7 +227,7 @@
     // The printed scale's own figures, wherever they do not collide.
     axis.forEach(function (v) {
       if (ends.some(function (e) { return Math.abs(e - Y(v)) < 19; })) return;
-      text(L - 32, Y(v) + 4.5, "lens__scale", whole(v), "end");
+      text(L - 32, Y(v) + 4.5, "lens__scale", whole(v, major), "end");
     });
 
     // Today's price: a pointer in the one signal colour.
@@ -359,6 +287,6 @@
 
   window.ValusGlass = { lens: lens, specimen: setupSpecimen };
 
-  function boot() { setupViewState(); setupSpecimen(); setupRefraction(); }
+  function boot() { setupViewState(); setupSpecimen(); }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
 })();
