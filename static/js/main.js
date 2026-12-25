@@ -594,7 +594,7 @@ function renderETFHero(d) {
     if (etfChartInstance) etfChartInstance.destroy();
     const hist = d.price_history;
     const up = hist[hist.length - 1].close >= hist[0].close;
-    const color = up ? "#5fd99a" : "#ff9288";
+    const color = "#17191c";
     etfChartInstance = new Chart(ctx, {
       type: "line",
       data: {
@@ -602,20 +602,20 @@ function renderETFHero(d) {
         datasets: [{
           data: hist.map(h => h.close),
           borderColor: color, borderWidth: 2,
-          backgroundColor: up ? "rgba(95,217,154,0.10)" : "rgba(255,146,136,0.10)",
+          backgroundColor: "rgba(0,0,0,0)",
           fill: true, tension: 0.25, pointRadius: 0, pointHoverRadius: 4
         }]
       },
       options: {
         responsive: true, maintainAspectRatio: false,
         plugins: { legend: { display: false }, tooltip: {
-          backgroundColor: "#15282c", borderColor: "rgba(255,255,255,0.08)", borderWidth: 1,
-          titleColor: "#f5f9f7", bodyColor: "#cbd8d5",
+          backgroundColor: "#17191c", borderColor: "#17191c", borderWidth: 1,
+          titleColor: "#ffffff", bodyColor: "#d5d8dc",
           callbacks: { label: c => `$${fmt(c.parsed.y, 2)}` }
         } },
         scales: {
-          x: { ticks: { color: "#a3b5b2", maxTicksLimit: 7, autoSkip: true, maxRotation: 0, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
-          y: { ticks: { color: "#a3b5b2", callback: v => `$${fmt(v, 0)}` }, grid: { color: "rgba(255,255,255,0.07)" } }
+          x: { ticks: { color: "#5b6168", maxTicksLimit: 7, autoSkip: true, maxRotation: 0, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
+          y: { ticks: { color: "#5b6168", callback: v => `$${fmt(v, 0)}` }, grid: { color: "rgba(23,25,28,0.10)" } }
         }
       }
     });
@@ -718,7 +718,7 @@ function renderBTCHero(d) {
   $("btcHigh").textContent = high != null ? fmtPrice(high) : "N/A";
   $("btcLow").textContent  = low  != null ? fmtPrice(low)  : "N/A";
 
-  // Render chart with orange BTC theme
+  // Render chart
   const canvas = $("btcChart");
   if (canvas && hist.length > 0) {
     const ctx = canvas.getContext("2d");
@@ -731,19 +731,19 @@ function renderBTCHero(d) {
         labels,
         datasets: [{
           data: prices,
-          borderColor: "#f9a94a",
+          borderColor: "#17191c",
           borderWidth: 2,
           backgroundColor: (ctx) => {
             const chart = ctx.chart;
             const { ctx: c, chartArea } = chart;
-            if (!chartArea) return "rgba(247, 147, 26, 0.10)";
+            if (!chartArea) return "rgba(23,25,28,0)";
             const grad = c.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
-            grad.addColorStop(0, "rgba(249,169,74,0.22)");
-            grad.addColorStop(1, "rgba(249,169,74,0)");
+            grad.addColorStop(0, "rgba(23,25,28,0)");
+            grad.addColorStop(1, "rgba(23,25,28,0)");
             return grad;
           },
           fill: true, tension: 0.3, pointRadius: 0, pointHoverRadius: 5,
-          pointHoverBackgroundColor: "#f9a94a", pointHoverBorderColor: "#f5f9f7"
+          pointHoverBackgroundColor: "#17191c", pointHoverBorderColor: "#ffffff"
         }]
       },
       options: {
@@ -751,14 +751,14 @@ function renderBTCHero(d) {
         plugins: {
           legend: { display: false },
           tooltip: {
-            backgroundColor: "#15282c", borderColor: "rgba(255,255,255,0.08)",
-            borderWidth: 1, titleColor: "#f5f9f7", bodyColor: "#cbd8d5",
+            backgroundColor: "#17191c", borderColor: "#17191c",
+            borderWidth: 1, titleColor: "#ffffff", bodyColor: "#d5d8dc",
             callbacks: { label: c => `$${fmt(c.parsed.y, 2)}` }
           }
         },
         scales: {
-          x: { ticks: { color: "#a3b5b2", maxTicksLimit: 7, autoSkip: true, maxRotation: 0, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
-          y: { ticks: { color: "#a3b5b2", callback: v => `$${fmt(v / 1000, 0)}k` }, grid: { color: "rgba(255,255,255,0.07)" } }
+          x: { ticks: { color: "#5b6168", maxTicksLimit: 7, autoSkip: true, maxRotation: 0, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
+          y: { ticks: { color: "#5b6168", callback: v => `$${fmt(v / 1000, 0)}k` }, grid: { color: "rgba(23,25,28,0.10)" } }
         }
       }
     });
@@ -973,7 +973,8 @@ function renderPriceLens(d) {
   const drawn = window.ValusGlass.lens(host, {
     points, price: px, lo: ok ? lo : null, hi: ok ? hi : null, mid,
     labels: {
-      today: "today",
+      worth: t("lens.range", "Fair value range"),
+      today: t("lens.today", "Today"),
       aria: `Price over the past year, now ${fmtPrice(px)}` +
             (ok ? `, ${where} VALUS estimates today: ${fmtBand(lo, hi)}.`
                 : mid ? `, against today's estimate of about ${fmtPriceCompact(mid)}.` : "."),
@@ -2641,15 +2642,9 @@ function renderValuationHistoryChart(payload) {
     return out;
   })();
 
-  // Price line color: red if currently overvalued, green if undervalued
-  const latestIv = ivPts[ivPts.length - 1]?.iv;
-  const latestPx = priceSeries[priceSeries.length - 1];
-  const overvalued = latestIv && latestPx ? latestPx > latestIv * 1.10 : false;
-  const undervalued = latestIv && latestPx ? latestPx < latestIv * 0.90 : false;
-  const priceColor = overvalued ? "#ef4444" : undervalued ? "#22c55e" : "#8fc1ee";
-  const priceFill  = overvalued ? "rgba(239,68,68,0.08)"
-                   : undervalued ? "rgba(34,197,94,0.08)"
-                   : "rgba(96,165,250,0.08)";
+  // Orange is the market price everywhere on the site; ink is our estimate.
+  const priceColor = "#ff5a0a";
+  const priceFill  = "rgba(0,0,0,0)";
 
   const ctx = canvas.getContext("2d");
 
@@ -2672,7 +2667,7 @@ function renderValuationHistoryChart(payload) {
       const c = chart.ctx;
       const text = `IV $${fmt(lastVal, 2)}`;
       c.save();
-      c.font = "600 11px ui-sans-serif, system-ui, sans-serif";
+      c.font = `600 12px ${Chart.defaults.font.family}`;
       const padX = 7, padY = 3;
       const tw = c.measureText(text).width;
       const w = tw + padX * 2;
@@ -2680,10 +2675,10 @@ function renderValuationHistoryChart(payload) {
       // Clamp so the pill never paints past the right edge.
       const x = Math.min(point.x + 8, chart.chartArea.right - w);
       const y = Math.max(point.y - h / 2, chart.chartArea.top + 2);
-      c.fillStyle = "rgba(94, 234, 212, 0.18)";
-      c.strokeStyle = "rgba(94, 234, 212, 0.95)";
+      c.fillStyle = "#17191c";
+      c.strokeStyle = "#17191c";
       c.lineWidth = 1;
-      const r = 5;
+      const r = 2;
       c.beginPath();
       c.moveTo(x + r, y);
       c.lineTo(x + w - r, y);
@@ -2697,7 +2692,7 @@ function renderValuationHistoryChart(payload) {
       c.closePath();
       c.fill();
       c.stroke();
-      c.fillStyle = "#5eead4";
+      c.fillStyle = "#ffffff";
       c.textBaseline = "middle";
       c.fillText(text, x + padX, y + h / 2 + 0.5);
       c.restore();
@@ -2710,12 +2705,12 @@ function renderValuationHistoryChart(payload) {
     data: {
       labels,
       datasets: [
-        // IV, solid mint line, the primary signal of the chart. Sits on
+        // IV, solid ink line, the primary signal of the chart. Sits on
         // top of the price band so the model's number is unmissable.
         {
           label: "Intrinsic Value (VALUS)",
           data: ivSmooth,
-          borderColor: "#5eead4",
+          borderColor: "#17191c",
           backgroundColor: "rgba(0,0,0,0)",
           borderWidth: 2.5,
           fill: false,
@@ -2724,15 +2719,13 @@ function renderValuationHistoryChart(payload) {
           pointHoverRadius: 5,
           order: 0,
         },
-        // Price, tinted band beneath the IV line. Color signals the
-        // current valuation state (red = overvalued, green = undervalued).
         {
           label: "Price",
           data: priceSeries,
           borderColor: priceColor,
           backgroundColor: priceFill,
           borderWidth: 2,
-          fill: "origin",
+          fill: false,
           tension: 0.25,
           pointRadius: 0,
           pointHoverRadius: 4,
@@ -2747,11 +2740,11 @@ function renderValuationHistoryChart(payload) {
       plugins: {
         legend: { display: false },
         tooltip: {
-          backgroundColor: "#15282c",
-          borderColor: "rgba(255,255,255,0.08)",
+          backgroundColor: "#17191c",
+          borderColor: "#17191c",
           borderWidth: 1,
-          titleColor: "#f5f9f7",
-          bodyColor: "#cbd8d5",
+          titleColor: "#ffffff",
+          bodyColor: "#d5d8dc",
           callbacks: {
             label: (c) => {
               const v = c.parsed.y;
@@ -2776,15 +2769,15 @@ function renderValuationHistoryChart(payload) {
       scales: {
         x: {
           ticks: {
-            color: "#a3b5b2", maxRotation: 0, autoSkip: true, maxTicksLimit: 7,
+            color: "#5b6168", maxRotation: 0, autoSkip: true, maxTicksLimit: 7,
             font: { size: 11 },
             callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); },
           },
           grid:  { display: false },
         },
         y: {
-          ticks: { color: "#a3b5b2", callback: v => `$${fmt(v, 0)}` },
-          grid:  { color: "rgba(255,255,255,0.07)" },
+          ticks: { color: "#5b6168", callback: v => `$${fmt(v, 0)}` },
+          grid:  { color: "rgba(23,25,28,0.10)" },
           beginAtZero: false,
         },
       },
@@ -3028,12 +3021,12 @@ function _drawPriceChart() {
   for (let i = 1; i < prices.length; i++) if (prices[i] > athVal) { athVal = prices[i]; athIdx = i; }
 
   const up = prices[prices.length - 1] >= prices[0];
-  const color = up ? "#5fd99a" : "#ff9288";
+  const color = "#17191c";
 
   // ATH highlight overlay (single visible point)
   const athPointRadius = prices.map((_, i) => i === athIdx ? 5 : 0);
-  const athPointColor  = prices.map((_, i) => i === athIdx ? "#f3c969" : "rgba(0,0,0,0)");
-  const athPointBorder = prices.map((_, i) => i === athIdx ? "#15282c" : "rgba(0,0,0,0)");
+  const athPointColor  = prices.map((_, i) => i === athIdx ? "#ffffff" : "rgba(0,0,0,0)");
+  const athPointBorder = prices.map((_, i) => i === athIdx ? "#17191c" : "rgba(0,0,0,0)");
 
   priceChartInstance = new Chart(ctx, {
     type: "line",
@@ -3041,7 +3034,7 @@ function _drawPriceChart() {
       labels,
       datasets: [{
         data: prices, borderColor: color, borderWidth: 2,
-        backgroundColor: up ? "rgba(95,217,154,0.10)" : "rgba(255,146,136,0.10)",
+        backgroundColor: "rgba(0,0,0,0)",
         fill: true, tension: 0.25,
         pointRadius: athPointRadius,
         pointBackgroundColor: athPointColor,
@@ -3049,7 +3042,7 @@ function _drawPriceChart() {
         pointBorderWidth: 2,
         pointHoverRadius: 5,
         pointHoverBackgroundColor: color,
-        pointHoverBorderColor: "#15282c",
+        pointHoverBorderColor: "#ffffff",
         pointHoverBorderWidth: 2,
       }]
     },
@@ -3057,8 +3050,8 @@ function _drawPriceChart() {
       responsive: true, maintainAspectRatio: false,
       interaction: { mode: "index", intersect: false },
       plugins: { legend: { display: false }, tooltip: {
-        backgroundColor: "#15282c", borderColor: "rgba(255,255,255,0.08)",
-        borderWidth: 1, titleColor: "#f5f9f7", bodyColor: "#cbd8d5",
+        backgroundColor: "#17191c", borderColor: "#17191c",
+        borderWidth: 1, titleColor: "#ffffff", bodyColor: "#d5d8dc",
         padding: 10, displayColors: false,
         callbacks: {
           title: (items) => items.length ? items[0].label : "",
@@ -3069,8 +3062,8 @@ function _drawPriceChart() {
         }
       } },
       scales: {
-        x: { ticks: { color: "#a3b5b2", maxRotation: 0, autoSkip: true, maxTicksLimit: 6 }, grid: { display: false } },
-        y: { ticks: { color: "#a3b5b2", callback: v => `$${fmt(v, 0)}` }, grid: { color: "rgba(255,255,255,0.07)" } }
+        x: { ticks: { color: "#5b6168", maxRotation: 0, autoSkip: true, maxTicksLimit: 6, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
+        y: { ticks: { color: "#5b6168", callback: v => `$${fmt(v, 0)}` }, grid: { color: "rgba(23,25,28,0.10)" } }
       }
     }
   });
@@ -3168,9 +3161,9 @@ function renderDcfChart(fcfData) {
 
   // Color theme per scenario
   const themes = {
-    base: { proj: "#5eead4", projBg: "rgba(94,234,212,0.20)", disc: "#8fc1ee", discBg: "rgba(96,165,250,0.20)" },
-    bull: { proj: "#5fd99a", projBg: "rgba(95,217,154,0.20)",  disc: "#5eead4", discBg: "rgba(94,234,212,0.20)" },
-    bear: { proj: "#ff9288", projBg: "rgba(255,146,136,0.20)", disc: "#f3c969", discBg: "rgba(251,191,36,0.20)" },
+    base: { proj: "#17191c", projBg: "#17191c", disc: "#aab0b6", discBg: "#aab0b6" },
+    bull: { proj: "#0a7040", projBg: "#0a7040", disc: "#9cc4b0", discBg: "#9cc4b0" },
+    bear: { proj: "#b8231a", projBg: "#b8231a", disc: "#dfa8a4", discBg: "#dfa8a4" },
   };
   const t = themes[which];
 
@@ -3254,7 +3247,7 @@ function renderDcfChart(fcfData) {
   const refDatasets = refScenarios.map(k => {
     const sim = projectScenario(_LAST_DATA, k);
     if (!sim) return null;
-    const c = k === "bull" ? "#5fd99a" : k === "bear" ? "#ff9288" : "#94a3b8";
+    const c = k === "bull" ? "#0a7040" : k === "bear" ? "#b8231a" : "#5b6168";
     return {
       type: "line",
       label: `${k === "bull" ? "Bull" : k === "bear" ? "Bear" : "Base"} (FCF, reference)`,
@@ -3277,10 +3270,10 @@ function renderDcfChart(fcfData) {
       datasets: [
         { label: "Projected FCF",      data: projected,
           backgroundColor: t.projBg, borderColor: t.proj,
-          borderWidth: 1, borderRadius: 4, order: 2 },
+          borderWidth: 0, borderRadius: 0, categoryPercentage: 0.72, barPercentage: 1, order: 2 },
         { label: "Discounted FCF (PV)", data: discounted,
           backgroundColor: t.discBg, borderColor: t.disc,
-          borderWidth: 1, borderRadius: 4, order: 2 },
+          borderWidth: 0, borderRadius: 0, categoryPercentage: 0.72, barPercentage: 1, order: 2 },
         ...refDatasets,
       ]
     },
@@ -3288,21 +3281,21 @@ function renderDcfChart(fcfData) {
       responsive: true, maintainAspectRatio: false,
       animation: { duration: 600, easing: "easeOutQuart" },
       plugins: {
-        legend: { labels: { color: "#cbd8d5", font: { size: 13 }, usePointStyle: true, boxWidth: 8, boxHeight: 8, padding: 16 } },
+        legend: { labels: { color: "#41464c", font: { size: 13 }, usePointStyle: true, boxWidth: 8, boxHeight: 8, padding: 16 } },
         tooltip: {
-          backgroundColor: "#15282c", borderColor: "rgba(255,255,255,0.08)",
+          backgroundColor: "#17191c", borderColor: "#17191c",
           borderWidth: 1, padding: 12,
-          titleColor: "#f5f9f7", bodyColor: "#cbd8d5",
+          titleColor: "#ffffff", bodyColor: "#d5d8dc",
           callbacks: { label: c => `${c.dataset.label}: $${fmt(c.parsed.y, 2)}B` }
         }
       },
       scales: {
-        x: { ticks: { color: "#a3b5b2" }, grid: { display: false } },
-        y: { ticks: { color: "#a3b5b2",
+        x: { ticks: { color: "#5b6168" }, grid: { display: false } },
+        y: { ticks: { color: "#5b6168",
                       callback: v => v >= 1000 ? `$${fmt(v/1000, 1)}T`
                                               : v >= 1    ? `$${fmt(v, 0)}B`
                                               : `$${fmt(v * 1000, 0)}M` },
-             grid: { color: "rgba(255,255,255,0.07)" } }
+             grid: { color: "rgba(23,25,28,0.10)" } }
       }
     }
   });
@@ -4664,8 +4657,8 @@ function closePortfolioPage() {
 }
 
 const SECTOR_PALETTE = [
-  "#5eead4", "#5fd99a", "#8fc1ee", "#a78bfa",
-  "#f3c969", "#f472b6", "#ff9288", "#fb923c",
+  "#17191c", "#1f4fb5", "#0a7040", "#b07800",
+  "#7a3f98", "#5b8bb0", "#9a4a2f", "#8b9198",
 ];
 
 function getSectorColor(idx) { return SECTOR_PALETTE[idx % SECTOR_PALETTE.length]; }
@@ -4710,8 +4703,6 @@ function renderPortfolioPage() {
     $("pfBest").textContent = "N/A";
     // Tear down the pies so their Chart.js instances don't leak while the
     // cards are hidden (both destroyers are idempotent).
-    destroyAllocationPie();
-    destroyLynchPie();
     return;
   }
   empty.classList.add("hidden");
@@ -4773,118 +4764,44 @@ function renderPortfolioPage() {
   const best = items.filter(it => it.mos != null).sort((a, b) => b.mos - a.mos)[0];
   $("pfBest").textContent = best ? `${best.ticker} ${fmtPct(best.mos)}` : "N/A";
 
-  // Sector allocation, doughnut + side legend.  Same aggregation as
-  // before; just a clearer read than a horizontal stacked bar at 12
-  // holdings spread across 6+ sectors.
+  // Sector allocation, largest first.
   const bySector = {};
   items.forEach(it => {
     const s = it.sector || "Other";
     bySector[s] = (bySector[s] || 0) + 1;
   });
-  // Sort largest-first so colors line up between pie wedges (which
-  // Chart.js paints clockwise from the top) and the legend list.
   const sectors = Object.entries(bySector).sort((a, b) => b[1] - a[1]);
   const total   = items.length;
-  const card    = $("pfAllocationCard");
-  const legend  = $("pfAllocationLegend");
-  const canvas  = $("pfAllocationPie");
-  const totalEl = $("pfAllocationTotal");
+  $("pfAllocationCard")?.classList.toggle("hidden", !total);
+  $("pfAllocationLegend").innerHTML = allocRows(sectors, total);
+  renderLynchAllocation(items);   // #11: Lynch class, or verdict when Lynch is off
+}
 
-  if (!total || !sectors.length) {
-    if (card) card.classList.add("hidden");
-    destroyAllocationPie();
-    return;
-  }
-  if (card) card.classList.remove("hidden");
-
-  const colors = sectors.map((_, idx) => getSectorColor(idx));
-  if (totalEl) totalEl.innerHTML =
-    `<div class="pf-alloc-total__num">${total}</div>` +
-    `<div class="pf-alloc-total__lbl">holding${total === 1 ? "" : "s"}</div>`;
-
-  legend.innerHTML = sectors.map(([s, n], idx) => {
-    const pct = (n / total) * 100;
-    return `<span class="pf-legend-item">` +
-           `<span class="pf-legend-dot" style="background:${colors[idx]};"></span>` +
-           `<span class="pf-legend-name">${escHtml(s)}</span>` +
-           `<span class="pf-legend-meta">${n} (${pct.toFixed(0)}%)</span>` +
-           `</span>`;
+// Shares of a whole: one row per part, longest bar = largest share.
+// `color` is an optional (label) => css colour; the default is plain ink.
+function allocRows(entries, total, color) {
+  return entries.map(([label, n]) => {
+    const pct = total ? (n / total) * 100 : 0;
+    return `<div class="alloc__row"><span>${escHtml(label)}</span>` +
+           `<span>${n} (${pct.toFixed(0)}%)</span>` +
+           `<i style="--w:${pct.toFixed(1)}%;--c:${(color && color(label)) || "var(--ink-primary)"}"></i></div>`;
   }).join("");
-
-  if (canvas && typeof Chart !== "undefined") {
-    destroyAllocationPie();
-    _pfAllocPieInstance = new Chart(canvas.getContext("2d"), {
-      type: "doughnut",
-      data: {
-        labels: sectors.map(([s]) => s),
-        datasets: [{
-          data:            sectors.map(([, n]) => n),
-          backgroundColor: colors,
-          borderWidth:     0,
-          borderRadius:    5,
-          spacing:         3,
-          hoverOffset:     4,
-        }],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        cutout: "70%",
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            backgroundColor: "#15282c",
-            borderColor: "rgba(255,255,255,0.08)",
-            borderWidth: 1,
-            titleColor: "#f5f9f7",
-            bodyColor:  "#cbd8d5",
-            callbacks: {
-              label: (c) => {
-                const n   = c.parsed;
-                const pct = total ? (n / total * 100).toFixed(0) : "0";
-                return `${c.label}: ${n} (${pct}%)`;
-              },
-            },
-          },
-        },
-      },
-    });
-  }
-  renderLynchAllocation(items);   // #11: Peter Lynch classification pie
 }
 
-// Single instance, destroy on re-render to avoid the Chart.js
-// "Canvas is already in use" warning when the portfolio page is
-// re-entered.
-let _pfAllocPieInstance = null;
-function destroyAllocationPie() {
-  if (_pfAllocPieInstance) {
-    try { _pfAllocPieInstance.destroy(); } catch {}
-    _pfAllocPieInstance = null;
-  }
-}
-
-// #11: Peter Lynch classification allocation — same doughnut + legend style
-// as the Sector pie, aggregated by each holding's Lynch category (from the
+// #11: Peter Lynch classification allocation — same bars as the sector
+// list, aggregated by each holding's Lynch category (from the
 // AI verdict). Hidden until at least one holding is classified.
 const LYNCH_LABELS = {
   fastGrower: "Fast Growers", stalwart: "Stalwarts", slowGrower: "Slow Growers",
   cyclical: "Cyclicals", turnaround: "Turnarounds", assetPlay: "Asset Plays",
 };
-// Ring colours per verdict tier, cheapest first.
+// Bar colours per verdict tier, cheapest first.
 const TIER_COLORS = {
-  deep_discount: "#3fbf86", discount: "#8fe3b8", fair_value: "#8fc1ee",
-  growth: "#f3c969", excellence: "#f5a05f", miracle: "#ff9288",
+  deep_discount: "#0a7040", discount: "#5aa580", fair_value: "#8b9198",
+  growth: "#d3a02a", excellence: "#cc6f35", miracle: "#b8231a",
 };
-let _pfLynchPieInstance = null;
-function destroyLynchPie() {
-  if (_pfLynchPieInstance) {
-    try { _pfLynchPieInstance.destroy(); } catch {}
-    _pfLynchPieInstance = null;
-  }
-}
-// The portfolio pie groups by Lynch category when Lynch is enabled, and by
-// verdict tier when it is not -- same pie, same legend, real data either way.
+// The second list groups by Lynch category when Lynch is enabled, and by
+// verdict tier when it is not -- same list, real data either way.
 // tierLabelFor reads TIER_META, the frontend mirror of app.py's _TIER_LABELS
 // (identical strings for all six tiers), and /api/valuations already returns
 // the stable tier key on every holding, so nothing new has to be fetched.
@@ -4892,9 +4809,6 @@ function destroyLynchPie() {
 // becoming an empty panel.
 function renderLynchAllocation(items) {
   const card    = $("pfLynchCard");
-  const legend  = $("pfLynchLegend");
-  const canvas  = $("pfLynchPie");
-  const totalEl = $("pfLynchTotal");
   const byCat = {};
   let classified = 0;
   (items || []).forEach(it => {
@@ -4908,59 +4822,9 @@ function renderLynchAllocation(items) {
   const order = Object.keys(TIER_COLORS).map(tierLabelFor);
   const cats = Object.entries(byCat).sort((a, b) =>
     _LYNCH_ENABLED ? b[1] - a[1] : order.indexOf(a[0]) - order.indexOf(b[0]));
-  if (!classified || !cats.length) {
-    if (card) card.classList.add("hidden");
-    destroyLynchPie();
-    return;
-  }
-  if (card) card.classList.remove("hidden");
-  const colors = cats.map(([label], idx) =>
-    (!_LYNCH_ENABLED && Object.values(TIER_COLORS)[order.indexOf(label)]) || getSectorColor(idx));
-  if (totalEl) totalEl.innerHTML =
-    `<div class="pf-alloc-total__num">${classified}</div>` +
-    `<div class="pf-alloc-total__lbl">classified</div>`;
-  legend.innerHTML = cats.map(([s, n], idx) => {
-    const pct = (n / classified) * 100;
-    return `<span class="pf-legend-item">` +
-           `<span class="pf-legend-dot" style="background:${colors[idx]};"></span>` +
-           `<span class="pf-legend-name">${escHtml(s)}</span>` +
-           `<span class="pf-legend-meta">${n} (${pct.toFixed(0)}%)</span>` +
-           `</span>`;
-  }).join("");
-  if (canvas && typeof Chart !== "undefined") {
-    destroyLynchPie();
-    _pfLynchPieInstance = new Chart(canvas.getContext("2d"), {
-      type: "doughnut",
-      data: {
-        labels: cats.map(([s]) => s),
-        datasets: [{
-          data:            cats.map(([, n]) => n),
-          backgroundColor: colors,
-          borderWidth:     0,
-          borderRadius:    5,
-          spacing:         3,
-          hoverOffset:     4,
-        }],
-      },
-      options: {
-        responsive: true, maintainAspectRatio: false, cutout: "70%",
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            backgroundColor: "#15282c", borderColor: "rgba(255,255,255,0.08)", borderWidth: 1,
-            titleColor: "#f5f9f7", bodyColor: "#cbd8d5",
-            callbacks: {
-              label: (c) => {
-                const n = c.parsed;
-                const pct = classified ? (n / classified * 100).toFixed(0) : "0";
-                return `${c.label}: ${n} (${pct}%)`;
-              },
-            },
-          },
-        },
-      },
-    });
-  }
+  card?.classList.toggle("hidden", !classified);
+  $("pfLynchLegend").innerHTML = allocRows(cats, classified,
+    label => Object.values(TIER_COLORS)[_LYNCH_ENABLED ? -1 : order.indexOf(label)]);
 }
 
 async function refreshPortfolioPrices() {
@@ -4972,7 +4836,7 @@ async function refreshPortfolioPrices() {
   // Don't write live values back onto a shared/read-only portfolio view.
   if (_IS_SHARED_VIEW) return;
   const refreshBtn = $("pfRefreshBtn");
-  if (refreshBtn) refreshBtn.textContent = "↻ Refreshing…";
+  if (refreshBtn) refreshBtn.textContent = "Refreshing…";
 
   try {
     // ONE batch call to the shared valuation source. Same ticker → same
@@ -5010,7 +4874,7 @@ async function refreshPortfolioPrices() {
     pfWrite(updated);
     renderPortfolioPage();
   } catch { /* keep existing snapshots on failure */ }
-  finally { if (refreshBtn) refreshBtn.textContent = "↻ Refresh prices"; }
+  finally { if (refreshBtn) refreshBtn.textContent = "Refresh prices"; }
 }
 
 function setupPortfolioPage() {
@@ -5159,30 +5023,22 @@ function switchTemplatesTab(name) {
   if (name === "investors" && !_PF_TPL_INVESTORS) {
     loadInvestorRegistry();
   }
-  // Strategy pies need a laid-out (visible) canvas to size against, so build
-  // them only once the Strategies pane is actually shown.  rAF lets the
-  // pane's layout settle after the `hidden` class is removed above.
-  if (name === "strategies") {
-    requestAnimationFrame(buildStrategyPies);
-  }
 }
 
 function renderStrategiesGrid() {
   const grid = $("pfTplStrategiesGrid");
   if (!grid || grid.dataset.rendered === "1") return;
   grid.innerHTML = PF_STRATEGIES.map(s => {
-    const legend = s.allocation.map((a, i) => {
-      const color = getSectorColor(i);
-      return `<span class="pf-tpl__legend-item"><span class="pf-tpl__legend-dot" style="background:${color};"></span>${escHtml(a.label)} · <strong>${a.pct}%</strong> <span class="pf-tpl__legend-tkr">(${escHtml(a.ticker)})</span></span>`;
-    }).join("");
+    const rows = s.allocation.map(a =>
+      `<div class="alloc__row"><span>${escHtml(a.label)} <span class="pf-tpl__legend-tkr">${escHtml(a.ticker)}</span></span>` +
+      `<span>${a.pct}%</span><i style="--w:${a.pct}%;--c:var(--ink-primary)"></i></div>`).join("");
     return `
       <div class="pf-tpl__card" data-strategy="${escHtml(s.id)}">
         <div class="pf-tpl__card-head">
           <div class="pf-tpl__card-name">${escHtml(s.name)}</div>
         </div>
         <p class="pf-tpl__card-blurb">${escHtml(s.blurb)}</p>
-        <div class="pf-tpl__pie-wrap"><canvas id="pfStratPie-${escHtml(s.id)}" aria-label="${escHtml(s.name)} allocation pie chart"></canvas></div>
-        <div class="pf-tpl__legend">${legend}</div>
+        <div class="alloc">${rows}</div>
         <button class="copy-btn pf-tpl__apply" data-apply-strategy="${escHtml(s.id)}" type="button">Apply as ETFs</button>
       </div>
     `;
@@ -5191,49 +5047,6 @@ function renderStrategiesGrid() {
     btn.onclick = () => applyStrategy(btn.dataset.applyStrategy, btn);
   });
   grid.dataset.rendered = "1";
-}
-
-// One doughnut per strategy card, same look as the portfolio sector pie.
-// Built lazily on first reveal of the Strategies tab (canvas must be visible
-// to size correctly); on re-reveal we just resize the existing instances.
-let _pfStrategyPies = [];
-function buildStrategyPies() {
-  if (typeof Chart === "undefined") return;
-  if (_pfStrategyPies.length) {
-    _pfStrategyPies.forEach(c => { try { c.resize(); } catch {} });
-    return;
-  }
-  PF_STRATEGIES.forEach(s => {
-    const canvas = document.getElementById(`pfStratPie-${s.id}`);
-    if (!canvas) return;
-    const colors = s.allocation.map((_, i) => getSectorColor(i));
-    const chart = new Chart(canvas.getContext("2d"), {
-      type: "doughnut",
-      data: {
-        labels: s.allocation.map(a => a.label),
-        datasets: [{
-          data:            s.allocation.map(a => a.pct),
-          backgroundColor: colors,
-          borderWidth:     0,
-          borderRadius:    5,
-          spacing:         3,
-          hoverOffset:     4,
-        }],
-      },
-      options: {
-        responsive: true, maintainAspectRatio: false, cutout: "70%",
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            backgroundColor: "#15282c", borderColor: "rgba(255,255,255,0.08)", borderWidth: 1,
-            titleColor: "#f5f9f7", bodyColor: "#cbd8d5",
-            callbacks: { label: (c) => `${c.label}: ${c.parsed}%` },
-          },
-        },
-      },
-    });
-    _pfStrategyPies.push(chart);
-  });
 }
 
 async function applyStrategy(id, btn) {
@@ -6250,11 +6063,11 @@ function showSignInModal(intent) {
 // to CSS custom properties + utility classes.  No backend dependency.
 const SETTINGS_KEY = "valus.settings.v1";
 const ACCENT_PALETTE = {
-  mint:   { accent: "#5eead4", soft: "rgba(94,234,212,0.12)",  glow: "rgba(94,234,212,0.25)",  strong: "rgba(94,234,212,0.55)" },
-  blue:   { accent: "#60a5fa", soft: "rgba(96,165,250,0.12)",  glow: "rgba(96,165,250,0.25)",  strong: "rgba(96,165,250,0.55)" },
-  purple: { accent: "#a78bfa", soft: "rgba(167,139,250,0.12)", glow: "rgba(167,139,250,0.25)", strong: "rgba(167,139,250,0.55)" },
-  amber:  { accent: "#fbbf24", soft: "rgba(251,191,36,0.12)",  glow: "rgba(251,191,36,0.25)",  strong: "rgba(251,191,36,0.55)" },
-  rose:   { accent: "#fb7185", soft: "rgba(251,113,133,0.12)", glow: "rgba(251,113,133,0.25)", strong: "rgba(251,113,133,0.55)" },
+  mint:   { accent: "#17191c", soft: "rgba(23,25,28,0.07)",  glow: "rgba(23,25,28,0.14)",  strong: "rgba(23,25,28,0.55)" },   // ink, the default
+  blue:   { accent: "#1f4fb5", soft: "rgba(31,79,181,0.08)", glow: "rgba(31,79,181,0.22)", strong: "rgba(31,79,181,0.55)" },
+  purple: { accent: "#6a3ba8", soft: "rgba(106,59,168,0.08)", glow: "rgba(106,59,168,0.22)", strong: "rgba(106,59,168,0.55)" },
+  amber:  { accent: "#855300", soft: "rgba(133,83,0,0.09)",  glow: "rgba(133,83,0,0.24)",  strong: "rgba(133,83,0,0.55)" },
+  rose:   { accent: "#ad1f4d", soft: "rgba(173,31,77,0.08)", glow: "rgba(173,31,77,0.22)", strong: "rgba(173,31,77,0.55)" },
 };
 const SETTINGS_DEFAULTS = {
   accent: "mint", textsize: "medium", lang: "en",
@@ -6349,7 +6162,12 @@ const I18N = {
     "spec.name": "Empresa de ejemplo",
     "spec.tag": "Cómo leer un resultado",
     "spec.read": "<strong>El cristal es lo que parece valer el negocio. La línea es el precio.</strong> Aquí el precio ha caído por debajo de todo nuestro rango estimado.",
+    "lens.range": "Rango de valor justo",
+    "lens.today": "Hoy",
     "tp.price": "Precio",
+    "tp.ticker": "Ticker",
+    "tp.company": "Empresa",
+    "tp.gap": "Diferencia",
     "tp.est": "Estimación",
     "tp.above": "Nuestra estimación está un {n}% por encima del precio",
     "home.topPicks": "Mejores selecciones",
@@ -6487,7 +6305,12 @@ const I18N = {
     "spec.name": "示例公司",
     "spec.tag": "如何解读结果",
     "spec.read": "<strong>玻璃区域是这家公司看起来值多少，线条是股价。</strong>在这个例子里，股价已跌到我们整个估算区间之下。",
+    "lens.range": "合理价值区间",
+    "lens.today": "今天",
     "tp.price": "价格",
+    "tp.ticker": "代码",
+    "tp.company": "公司",
+    "tp.gap": "差距",
     "tp.est": "估算",
     "tp.above": "我们的估算比价格高 {n}%",
     "home.topPicks": "精选推荐",
@@ -6569,6 +6392,13 @@ function applyI18n(lang) {
     if (!_i18nOrig.has(el)) _i18nOrig.set(el, el.innerHTML);
     el.innerHTML = (dict && dict[el.dataset.i18nHtml]) || _i18nOrig.get(el);
   });
+  // The example chart is drawn, not written, so its words are handed over.
+  const specimen = $("specimenLens");
+  if (specimen) {
+    specimen.dataset.worth = (dict && dict["lens.range"]) || "Fair value range";
+    specimen.dataset.today = (dict && dict["lens.today"]) || "Today";
+    window.ValusGlass?.specimen();
+  }
 }
 // Translate a dynamic string from JS-generated markup; falls back to English.
 function t(key, fallback) {
@@ -7523,24 +7353,27 @@ function renderHomepageTopPicks(items) {
     .slice(0, 5);
   if (picks.length < 3) { root.classList.add("hidden"); return; }
   root.classList.remove("hidden");
-  row.innerHTML = picks.map(it => {
-    // The pane is the estimate; the solid part is how much of it the price
-    // covers.  mos is the gap as a share of the price.
+  const label = (key, en) => `<span data-i18n="${key}">${t(key, en)}</span>`;
+  row.innerHTML = `
+    <div class="home-toppick home-toppick--head" aria-hidden="true">
+      ${label("tp.ticker", "Ticker")}${label("tp.company", "Company")}
+      <span class="home-toppick__price" data-i18n="tp.price">${t("tp.price", "Price")}</span>
+      <span></span>
+      <span class="home-toppick__est" data-i18n="tp.est">${t("tp.est", "Estimate")}</span>
+      <span class="home-toppick__gap" data-i18n="tp.gap">${t("tp.gap", "Gap")}</span>
+    </div>` + picks.map(it => {
+    // The bar is the estimate; the ink is how much of it the price covers.
+    // mos is the gap as a share of the price.
     const covered = it.iv > 0 && it.price > 0 ? Math.min(100, it.price / it.iv * 100) : null;
     const above = t("tp.above", "Our estimate is {n}% above the price").replace("{n}", fmt(it.mos, 0));
     return `
       <button class="home-toppick" type="button" data-home-pick="${escHtml(it.ticker)}" title="${escHtml(above)}">
-        <span class="home-toppick__top">
-          <span class="home-toppick__ticker">${escHtml(it.ticker)}</span>
-          <span class="home-toppick__gap">+${fmt(it.mos, 0)}%</span>
-        </span>
+        <span class="home-toppick__ticker">${escHtml(it.ticker)}</span>
         <span class="home-toppick__name">${escHtml(it.name || "")}</span>
-        ${covered == null ? "" : `
-        <span class="home-toppick__bar" aria-hidden="true"><i style="--w:${fmt(covered, 1)}%"></i></span>
-        <span class="home-toppick__nums">
-          <span><b>${fmtPrice(it.price)}</b> <span data-i18n="tp.price">${t("tp.price", "Price")}</span></span>
-          <span><b>${fmtPrice(it.iv)}</b> <span data-i18n="tp.est">${t("tp.est", "Estimate")}</span></span>
-        </span>`}
+        <span class="home-toppick__price">${covered == null ? "" : `<small data-i18n="tp.price">${t("tp.price", "Price")}</small>${fmtPrice(it.price)}`}</span>
+        <span class="home-toppick__bar" aria-hidden="true"${covered == null ? " hidden" : ""}><i style="--w:${fmt(covered || 0, 1)}%"></i></span>
+        <span class="home-toppick__est">${covered == null ? "" : `<small data-i18n="tp.est">${t("tp.est", "Estimate")}</small>${fmtPrice(it.iv)}`}</span>
+        <span class="home-toppick__gap">+${fmt(it.mos, 0)}%</span>
       </button>`;
   }).join("");
   row.querySelectorAll("[data-home-pick]").forEach(btn => {
@@ -7720,7 +7553,7 @@ function setupSharePortfolio() {
     const items = pfRead();
     if (items.length === 0) {
       shareBtn.textContent = t("pf.addFirst", "Add stocks first");
-      setTimeout(() => { shareBtn.textContent = "↗ " + t("pf.share", "Share"); }, 1500);
+      setTimeout(() => { shareBtn.textContent = t("pf.share", "Share"); }, 1500);
       return;
     }
     const tickers = items.map(it => it.ticker).join(",");
@@ -7730,7 +7563,7 @@ function setupSharePortfolio() {
       shareBtn.textContent = "✓ " + t("pf.linkCopied", "Link copied");
       setTimeout(() => {
         shareBtn.classList.remove("starred");
-        shareBtn.textContent = "↗ " + t("pf.share", "Share");
+        shareBtn.textContent = t("pf.share", "Share");
       }, 1800);
     });
   };

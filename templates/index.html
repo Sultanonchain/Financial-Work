@@ -10,17 +10,17 @@
 
   <!-- PWA, Add to Home Screen support -->
   <link rel="manifest" href="/static/manifest.webmanifest"/>
-  <meta name="theme-color" content="#0b181b"/>
-  <meta name="color-scheme" content="dark"/>
-  <!-- iOS Safari: standalone display + dark status bar + home-screen icon. -->
+  <meta name="theme-color" content="#ffffff"/>
+  <meta name="color-scheme" content="light"/>
+  <!-- iOS Safari: standalone display + status bar + home-screen icon. -->
   <meta name="apple-mobile-web-app-capable" content="yes"/>
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
   <meta name="apple-mobile-web-app-title" content="VALUS"/>
   <link rel="apple-touch-icon" href="/static/icon.svg"/>
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml"/>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&display=swap" rel="stylesheet"/>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap" rel="stylesheet"/>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <script defer src="/_vercel/insights/script.js"></script>
   <script>
@@ -37,7 +37,7 @@
 <!-- ── VALUS ICON SET ─────────────────────────────────────────────────────
      One clean, monochrome line-icon set (Lucide-derived) that replaces the
      old colour emojis.  Every icon inherits the surrounding text colour via
-     currentColor, so it picks up the Valus accent wherever the text is teal.
+     currentColor, so it always matches the words beside it.
      Reference an icon anywhere with:  <svg class="ic"><use href="#vi-NAME"/></svg>
      The JS equivalent is the ic("name") helper in main.js. -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
@@ -71,9 +71,7 @@
   <div class="container site-header__inner">
     <span class="glass-lens" aria-hidden="true"></span>
     <button class="brand" id="brandHomeBtn" type="button" aria-label="VALUS, go to home">
-      <div class="brand-mark" aria-hidden="true">V</div>
       <span class="brand-name">VALUS</span>
-      <span class="brand-divider"></span>
       <span class="brand-tag">Educational stock valuation tool</span>
     </button>
     <div class="header-actions">
@@ -196,12 +194,12 @@
         <p id="pfPageTagline" data-i18n="pf.tagline">Real-time DCF tracking across your watchlist.</p>
       </div>
       <div class="pf-page__actions">
-        <button class="copy-btn" id="pfTemplatesBtn" type="button" title="Browse famous investor 13F portfolios and classic allocation strategies"><svg class="ic" aria-hidden="true"><use href="#vi-cap"></use></svg> <span data-i18n="pf.investorHub">Investor Hub</span></button>
-        <button class="copy-btn starred" id="pfPublishBtn" type="button"><svg class="ic" aria-hidden="true"><use href="#vi-trophy"></use></svg> <span data-i18n="pf.publish">Publish</span></button>
-        <button class="copy-btn" id="pfShareBtn" type="button">↗ <span data-i18n="pf.share">Share</span></button>
-        <button class="copy-btn" id="pfRefreshBtn" type="button">↻ <span data-i18n="pf.refresh">Refresh</span></button>
-        <button class="copy-btn" id="pfExportCsvBtn" type="button" title="Download this portfolio as CSV">⤓ <span data-i18n="pf.exportCsv">Export CSV</span></button>
-        <button class="copy-btn" id="pfViewLeaderboardBtn" type="button" title="See top portfolios from other users"><svg class="ic" aria-hidden="true"><use href="#vi-trophy"></use></svg> <span data-i18n="pf.leaderboard">Leaderboard</span> →</button>
+        <button class="copy-btn" id="pfTemplatesBtn" type="button" title="Browse famous investor 13F portfolios and classic allocation strategies"><span data-i18n="pf.investorHub">Investor Hub</span></button>
+        <button class="copy-btn starred" id="pfPublishBtn" type="button"><span data-i18n="pf.publish">Publish</span></button>
+        <button class="copy-btn" id="pfShareBtn" type="button"><span data-i18n="pf.share">Share</span></button>
+        <button class="copy-btn" id="pfRefreshBtn" type="button"><span data-i18n="pf.refresh">Refresh</span></button>
+        <button class="copy-btn" id="pfExportCsvBtn" type="button" title="Download this portfolio as CSV"><span data-i18n="pf.exportCsv">Export CSV</span></button>
+        <button class="copy-btn" id="pfViewLeaderboardBtn" type="button" title="See top portfolios from other users"><span data-i18n="pf.leaderboard">Leaderboard</span></button>
       </div>
     </div>
     <div class="pf-shared-banner hidden" id="pfSharedBanner">
@@ -243,25 +241,13 @@
     <!-- Sector allocation visualization -->
     <div class="card pf-allocation" id="pfAllocationCard">
       <div class="section-title">Sector allocation</div>
-      <div class="pf-allocation__body">
-        <div class="pf-allocation__pie-wrap">
-          <canvas id="pfAllocationPie" aria-label="Sector allocation pie chart"></canvas>
-          <div class="pf-allocation__pie-total" id="pfAllocationTotal"></div>
-        </div>
-        <div class="pf-allocation__legend" id="pfAllocationLegend"></div>
-      </div>
+      <div class="alloc" id="pfAllocationLegend"></div>
     </div>
 
     <!-- Peter Lynch classification allocation (#11) -->
     <div class="card pf-allocation hidden" id="pfLynchCard">
       <div class="section-title">{% if lynch_enabled %}Lynch classification{% else %}Valuation verdict{% endif %}</div>
-      <div class="pf-allocation__body">
-        <div class="pf-allocation__pie-wrap">
-          <canvas id="pfLynchPie" aria-label="Peter Lynch classification pie chart"></canvas>
-          <div class="pf-allocation__pie-total" id="pfLynchTotal"></div>
-        </div>
-        <div class="pf-allocation__legend" id="pfLynchLegend"></div>
-      </div>
+      <div class="alloc" id="pfLynchLegend"></div>
     </div>
 
     <!-- Sortable holdings table -->
@@ -299,7 +285,7 @@
            <span id="watchlistCountInline">0</span> tracked.</p>
       </div>
       <div class="pf-page__actions">
-        <button class="copy-btn" id="wlExportCsvBtn" type="button" title="Download this watchlist as CSV">⤓ <span data-i18n="pf.exportCsv">Export CSV</span></button>
+        <button class="copy-btn" id="wlExportCsvBtn" type="button" title="Download this watchlist as CSV"><span data-i18n="pf.exportCsv">Export CSV</span></button>
       </div>
     </div>
 
@@ -344,7 +330,6 @@
 
     <div class="search-shell">
       <form class="search-bar" id="searchForm" autocomplete="off" role="search">
-        <span class="glass-lens" aria-hidden="true"></span>
         <span class="search-bar__icon" aria-hidden="true"><svg class="ic"><use href="#vi-search"></use></svg></span>
         <input
           id="tickerInput"
@@ -380,7 +365,7 @@
       <!-- Compare two tickers, opens a side-by-side modal -->
       <div class="hero-compare">
         <button type="button" class="advanced-toggle hero-compare__btn" id="compareToggle">
-          <svg class="ic" aria-hidden="true"><use href="#vi-scale"></use></svg> <span data-i18n="home.compare">Compare two or three stocks</span>
+          <span data-i18n="home.compare">Compare two or three stocks</span>
         </button>
       </div>
 
@@ -394,7 +379,7 @@
         <span class="specimen__name" data-i18n="spec.name">Example company</span>
         <span class="specimen__tag" data-i18n="spec.tag">How to read a result</span>
       </figcaption>
-      <div class="lens" id="specimenLens"></div>
+      <div class="lens" id="specimenLens" data-worth="Fair value range" data-today="Today"></div>
       <p class="specimen__read" data-i18n-html="spec.read"><strong>The glass is what the business looks worth. The line is the price.</strong> Here the price has fallen below our whole estimated range.</p>
     </figure>
     </div>
@@ -591,11 +576,11 @@
       <div class="settings-row">
         <div class="settings-row__label" data-i18n="set.accent">Accent color</div>
         <div class="settings-swatches" id="settingsAccent">
-          <button class="settings-swatch" data-accent="mint"   style="--sw: #5eead4" aria-label="Mint"></button>
-          <button class="settings-swatch" data-accent="blue"   style="--sw: #60a5fa" aria-label="Blue"></button>
-          <button class="settings-swatch" data-accent="purple" style="--sw: #a78bfa" aria-label="Purple"></button>
-          <button class="settings-swatch" data-accent="amber"  style="--sw: #fbbf24" aria-label="Amber"></button>
-          <button class="settings-swatch" data-accent="rose"   style="--sw: #fb7185" aria-label="Rose"></button>
+          <button class="settings-swatch" data-accent="mint" style="--sw: #17191c" aria-label="Black"></button>
+          <button class="settings-swatch" data-accent="blue" style="--sw: #1f4fb5" aria-label="Blue"></button>
+          <button class="settings-swatch" data-accent="purple" style="--sw: #6a3ba8" aria-label="Purple"></button>
+          <button class="settings-swatch" data-accent="amber" style="--sw: #855300" aria-label="Amber"></button>
+          <button class="settings-swatch" data-accent="rose" style="--sw: #ad1f4d" aria-label="Rose"></button>
         </div>
       </div>
 
@@ -683,7 +668,7 @@
 
       <div class="settings-actions">
         <a class="copy-btn" href="/privacy"><svg class="ic" aria-hidden="true"><use href="#vi-shield"></use></svg> <span data-i18n="menu.privacy">Privacy Policy</span></a>
-        <button class="copy-btn" id="settingsResetBtn" type="button">↺ <span data-i18n="set.reset">Reset to defaults</span></button>
+        <button class="copy-btn" id="settingsResetBtn" type="button"><span data-i18n="set.reset">Reset to defaults</span></button>
         <button class="copy-btn copy-btn--primary" data-modal-close type="button" data-i18n="set.done">Done</button>
       </div>
     </div>
@@ -943,7 +928,7 @@
         <h1 data-i18n="lb.title">Leaderboard</h1>
         <p data-i18n="lb.subtitle">See who's spotted the best value picks. Sorted by margin of safety.</p>
       </div>
-      <button class="copy-btn" id="lbRefreshBtn" type="button">↻ <span data-i18n="pf.refresh">Refresh</span></button>
+      <button class="copy-btn" id="lbRefreshBtn" type="button"><span data-i18n="pf.refresh">Refresh</span></button>
     </div>
 
     <div class="card disc-filters">
@@ -1338,7 +1323,7 @@
             </div>
             <div class="assume-actions">
               <button class="copy-btn copy-btn--primary" id="drwApply" type="button">Re-run with these</button>
-              <button class="copy-btn copy-btn--small" id="drwReset" type="button">↺ Back to auto</button>
+              <button class="copy-btn copy-btn--small" id="drwReset" type="button">Back to auto</button>
             </div>
           </div>
 
@@ -1346,7 +1331,7 @@
           <div class="card custom-dcf" data-tab="dcf">
             <div class="section-title-row">
               <div class="section-title">Try your own assumptions</div>
-              <button class="copy-btn copy-btn--small" id="cdResetBtn" type="button">↺ Reset</button>
+              <button class="copy-btn copy-btn--small" id="cdResetBtn" type="button">Reset</button>
             </div>
             <div class="cd-hint">
               Sliders start on VALUS's own assumptions and the same fair value, move them to see how the number reacts.
@@ -1510,7 +1495,7 @@
             <div class="vh-legend">
               <span class="vh-legend__item"><span class="vh-dot vh-dot--iv"></span><strong>Intrinsic value as of each date</strong></span>
               <span class="vh-legend__item"><span class="vh-dot vh-dot--price"></span>Market price</span>
-              <span class="vh-legend__hint">When price dips below the mint line, the company looked undervalued at the time.</span>
+              <span class="vh-legend__hint">When price dips below the black line, the company looked undervalued at the time.</span>
             </div>
             <!-- The last point of this line and the fair value in the verdict
                  above are two different questions, and readers were left to
@@ -1691,9 +1676,9 @@
             <div class="section-title-row">
               <div class="section-title">10-year cash-flow projection</div>
               <div class="dcf-scenario-toggle" role="tablist" id="dcfScenarioToggle">
-                <button class="dcf-sc-btn" data-dcf-sc="bear" type="button">▾ Bear</button>
-                <button class="dcf-sc-btn active" data-dcf-sc="base" type="button">◆ Base</button>
-                <button class="dcf-sc-btn" data-dcf-sc="bull" type="button">▴ Bull</button>
+                <button class="dcf-sc-btn" data-dcf-sc="bear" type="button">Bear</button>
+                <button class="dcf-sc-btn active" data-dcf-sc="base" type="button">Base</button>
+                <button class="dcf-sc-btn" data-dcf-sc="bull" type="button">Bull</button>
               </div>
             </div>
 
