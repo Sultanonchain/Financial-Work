@@ -40,12 +40,12 @@ const fmtPct = (n, d = 1) => {
 
 const fmtBig = (n) => {
   if (n == null || isNaN(n)) return NA;
-  const abs = Math.abs(n);
-  if (abs >= 1e12) return `$${fmt(n / 1e12, 2)}T`;
-  if (abs >= 1e9)  return `$${fmt(n / 1e9, 2)}B`;
-  if (abs >= 1e6)  return `$${fmt(n / 1e6, 1)}M`;
-  if (abs >= 1e3)  return `$${fmt(n / 1e3, 0)}K`;
-  return `$${fmt(n, 2)}`;
+  const abs = Math.abs(n), sign = n < 0 ? "-" : "";   // -$20.00B, not $-20.00B
+  if (abs >= 1e12) return `${sign}$${fmt(abs / 1e12, 2)}T`;
+  if (abs >= 1e9)  return `${sign}$${fmt(abs / 1e9, 2)}B`;
+  if (abs >= 1e6)  return `${sign}$${fmt(abs / 1e6, 1)}M`;
+  if (abs >= 1e3)  return `${sign}$${fmt(abs / 1e3, 0)}K`;
+  return `${sign}$${fmt(abs, 2)}`;
 };
 
 const fmtX = (n) => n == null ? NA : `${fmt(n, 1)}×`;
@@ -160,21 +160,6 @@ function tierClassFor(tier) {
 // their own sentinels ("ETF", "HODL").
 function tierLabelFor(tier) {
   return (TIER_META[tier] && TIER_META[tier].label) || tier || "";
-}
-
-/* ════════════════════════════════════════════════════════════════════════
-   Cursor-tracking card glow (desktop only)
-   ════════════════════════════════════════════════════════════════════════ */
-
-function attachCardGlow() {
-  if (window.matchMedia("(max-width: 768px)").matches) return;
-  document.querySelectorAll(".card, .hero-verdict").forEach(card => {
-    card.addEventListener("mousemove", (e) => {
-      const rect = card.getBoundingClientRect();
-      card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
-      card.style.setProperty("--my", `${e.clientY - rect.top}px`);
-    });
-  });
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -379,7 +364,6 @@ function ensureLimitBanner() {
   el.hidden = true;
   el.innerHTML = `
     <div class="limit-banner__inner">
-      <span class="limit-banner__icon" aria-hidden="true">⏳</span>
       <div class="limit-banner__copy">
         <div class="limit-banner__title">Daily search limit</div>
         <div class="limit-banner__msg"></div>
@@ -574,7 +558,6 @@ function renderZone3(d) {
     () => syncAddPortfolioButtonForCurrent(),
     () => syncAddWatchlistButtonForCurrent(),
     () => { if (typeof window._cdReset === "function") window._cdReset(); },
-    () => attachCardGlow(),
   ];
   for (const step of steps) {
     try { step(); } catch (e) { console.error("[zone3]", e); }
@@ -611,7 +594,7 @@ function renderETFHero(d) {
     if (etfChartInstance) etfChartInstance.destroy();
     const hist = d.price_history;
     const up = hist[hist.length - 1].close >= hist[0].close;
-    const color = up ? "#34d399" : "#f87171";
+    const color = up ? "#5fd99a" : "#ff9288";
     etfChartInstance = new Chart(ctx, {
       type: "line",
       data: {
@@ -619,20 +602,20 @@ function renderETFHero(d) {
         datasets: [{
           data: hist.map(h => h.close),
           borderColor: color, borderWidth: 2,
-          backgroundColor: up ? "rgba(52,211,153,0.10)" : "rgba(248,113,113,0.10)",
+          backgroundColor: up ? "rgba(95,217,154,0.10)" : "rgba(255,146,136,0.10)",
           fill: true, tension: 0.25, pointRadius: 0, pointHoverRadius: 4
         }]
       },
       options: {
         responsive: true, maintainAspectRatio: false,
         plugins: { legend: { display: false }, tooltip: {
-          backgroundColor: "#11151d", borderColor: "rgba(255,255,255,0.08)", borderWidth: 1,
-          titleColor: "#f5f7fa", bodyColor: "#b6bdcb",
+          backgroundColor: "#15282c", borderColor: "rgba(255,255,255,0.08)", borderWidth: 1,
+          titleColor: "#f5f9f7", bodyColor: "#cbd8d5",
           callbacks: { label: c => `$${fmt(c.parsed.y, 2)}` }
         } },
         scales: {
-          x: { ticks: { color: "#6b7382", maxTicksLimit: 7, autoSkip: true, maxRotation: 0, font: { size: 11 }, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
-          y: { ticks: { color: "#6b7382", callback: v => `$${fmt(v, 0)}` }, grid: { color: "rgba(255,255,255,0.04)" } }
+          x: { ticks: { color: "#a3b5b2", maxTicksLimit: 7, autoSkip: true, maxRotation: 0, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
+          y: { ticks: { color: "#a3b5b2", callback: v => `$${fmt(v, 0)}` }, grid: { color: "rgba(255,255,255,0.07)" } }
         }
       }
     });
@@ -647,10 +630,10 @@ function renderETFHero(d) {
     const sync = () => {
       if (pfHas(tkr)) {
         etfAdd.classList.add("starred");
-        etfAdd.textContent = "★ In Portfolio";
+        etfAdd.textContent = "In Portfolio";
       } else {
         etfAdd.classList.remove("starred");
-        etfAdd.textContent = "★ Add to Portfolio";
+        etfAdd.textContent = "Add to Portfolio";
       }
     };
     etfAdd.onclick = () => {
@@ -748,19 +731,19 @@ function renderBTCHero(d) {
         labels,
         datasets: [{
           data: prices,
-          borderColor: "#f7931a",
-          borderWidth: 2.5,
+          borderColor: "#f9a94a",
+          borderWidth: 2,
           backgroundColor: (ctx) => {
             const chart = ctx.chart;
             const { ctx: c, chartArea } = chart;
             if (!chartArea) return "rgba(247, 147, 26, 0.10)";
             const grad = c.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
-            grad.addColorStop(0, "rgba(247, 147, 26, 0.45)");
-            grad.addColorStop(1, "rgba(247, 147, 26, 0)");
+            grad.addColorStop(0, "rgba(249,169,74,0.22)");
+            grad.addColorStop(1, "rgba(249,169,74,0)");
             return grad;
           },
           fill: true, tension: 0.3, pointRadius: 0, pointHoverRadius: 5,
-          pointHoverBackgroundColor: "#ffd685", pointHoverBorderColor: "#f7931a"
+          pointHoverBackgroundColor: "#f9a94a", pointHoverBorderColor: "#f5f9f7"
         }]
       },
       options: {
@@ -768,14 +751,14 @@ function renderBTCHero(d) {
         plugins: {
           legend: { display: false },
           tooltip: {
-            backgroundColor: "#1a1408", borderColor: "#f7931a",
-            borderWidth: 1, titleColor: "#ffd685", bodyColor: "#d9c8a5",
+            backgroundColor: "#15282c", borderColor: "rgba(255,255,255,0.08)",
+            borderWidth: 1, titleColor: "#f5f9f7", bodyColor: "#cbd8d5",
             callbacks: { label: c => `$${fmt(c.parsed.y, 2)}` }
           }
         },
         scales: {
-          x: { ticks: { color: "#b8a37a", maxTicksLimit: 7, autoSkip: true, maxRotation: 0, font: { size: 11 }, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
-          y: { ticks: { color: "#b8a37a", callback: v => `$${fmt(v / 1000, 0)}k` }, grid: { color: "rgba(247, 147, 26, 0.06)" } }
+          x: { ticks: { color: "#a3b5b2", maxTicksLimit: 7, autoSkip: true, maxRotation: 0, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
+          y: { ticks: { color: "#a3b5b2", callback: v => `$${fmt(v / 1000, 0)}k` }, grid: { color: "rgba(255,255,255,0.07)" } }
         }
       }
     });
@@ -787,10 +770,10 @@ function renderBTCHero(d) {
     const updateBtcAddState = () => {
       if (pfHas("BTC-USD")) {
         btcAdd.classList.add("starred");
-        btcAdd.textContent = "★ In Portfolio";
+        btcAdd.textContent = "In Portfolio";
       } else {
         btcAdd.classList.remove("starred");
-        btcAdd.textContent = "★ Add to Portfolio";
+        btcAdd.textContent = "Add to Portfolio";
       }
     };
     btcAdd.onclick = () => {
@@ -966,6 +949,41 @@ function renderZone1(d) {
   $("vVerdict").textContent = d.extreme_mos_flag
     ? "VALUS can't produce a reliable valuation for this ticker, likely a data issue (share-class mismatch, forward-earnings spike, or a stale/split-adjusted price). Treat this as no signal."
     : (vs.verdict || pf.narrative || "");
+
+  renderPriceLens(d);
+}
+
+// The past year's price with today's range laid over it.  The range is today's
+// estimate, not a history of estimates, and the note under the chart says so.
+// No history means no chart and the card falls back to one column.
+function renderPriceLens(d) {
+  const host = $("vLens"), body = $("vBody"), note = $("vLensNote");
+  if (!host || !body || !window.ValusGlass) return;
+  const ok = !d.extreme_mos_flag && d.iv_range_low != null && d.iv_range_high != null;
+  const points = _filterPriceRange(d.price_history || [], "1Y");
+  const lo = d.iv_range_low, hi = d.iv_range_high, px = d.current_price;
+  const where = !ok || px == null ? ""
+    : px < lo ? "below the range" : px > hi ? "above the range"
+    // "Inside" alone reads as a contradiction beside "overvalued by 18%" when
+    // the price is pressed against one end, so name the end.
+    : (px - lo) / (hi - lo) >= 0.75 ? "near the top of the range"
+    : (px - lo) / (hi - lo) <= 0.25 ? "near the bottom of the range" : "inside the range";
+  // Banks and other non-DCF names carry one estimate and no range.
+  const mid = !ok && !d.extreme_mos_flag && d.intrinsic_value > 0 ? d.intrinsic_value : null;
+  const drawn = window.ValusGlass.lens(host, {
+    points, price: px, lo: ok ? lo : null, hi: ok ? hi : null, mid,
+    labels: {
+      today: "today",
+      aria: `Price over the past year, now ${fmtPrice(px)}` +
+            (ok ? `, ${where} VALUS estimates today: ${fmtBand(lo, hi)}.`
+                : mid ? `, against today's estimate of about ${fmtPriceCompact(mid)}.` : "."),
+    },
+  });
+  body.classList.toggle("is-plain", !drawn);
+  if (note) note.textContent = !drawn ? ""
+    : ok  ? `Price over the past year. The glass is today's estimated range, and the price is ${where}.`
+    : mid ? "Price over the past year. The glass bar is today's estimate."
+          : "Price over the past year.";
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -2103,6 +2121,11 @@ function renderNotes(d) {
    Charts
    ════════════════════════════════════════════════════════════════════════ */
 
+if (window.Chart) {
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  Chart.defaults.font.size = 12.5;
+}
+
 let priceChartInstance, dcfChartInstance, valuationHistoryChartInstance, valuationHistoryIVChartInstance;
 
 // ── Valuation History (Phase A) ──────────────────────────────────────────
@@ -2623,7 +2646,7 @@ function renderValuationHistoryChart(payload) {
   const latestPx = priceSeries[priceSeries.length - 1];
   const overvalued = latestIv && latestPx ? latestPx > latestIv * 1.10 : false;
   const undervalued = latestIv && latestPx ? latestPx < latestIv * 0.90 : false;
-  const priceColor = overvalued ? "#ef4444" : undervalued ? "#22c55e" : "#60a5fa";
+  const priceColor = overvalued ? "#ef4444" : undervalued ? "#22c55e" : "#8fc1ee";
   const priceFill  = overvalued ? "rgba(239,68,68,0.08)"
                    : undervalued ? "rgba(34,197,94,0.08)"
                    : "rgba(96,165,250,0.08)";
@@ -2724,11 +2747,11 @@ function renderValuationHistoryChart(payload) {
       plugins: {
         legend: { display: false },
         tooltip: {
-          backgroundColor: "#11151d",
+          backgroundColor: "#15282c",
           borderColor: "rgba(255,255,255,0.08)",
           borderWidth: 1,
-          titleColor: "#f5f7fa",
-          bodyColor: "#b6bdcb",
+          titleColor: "#f5f9f7",
+          bodyColor: "#cbd8d5",
           callbacks: {
             label: (c) => {
               const v = c.parsed.y;
@@ -2753,15 +2776,15 @@ function renderValuationHistoryChart(payload) {
       scales: {
         x: {
           ticks: {
-            color: "#6b7382", maxRotation: 0, autoSkip: true, maxTicksLimit: 7,
+            color: "#a3b5b2", maxRotation: 0, autoSkip: true, maxTicksLimit: 7,
             font: { size: 11 },
             callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); },
           },
           grid:  { display: false },
         },
         y: {
-          ticks: { color: "#6b7382", callback: v => `$${fmt(v, 0)}` },
-          grid:  { color: "rgba(255,255,255,0.04)" },
+          ticks: { color: "#a3b5b2", callback: v => `$${fmt(v, 0)}` },
+          grid:  { color: "rgba(255,255,255,0.07)" },
           beginAtZero: false,
         },
       },
@@ -3005,12 +3028,12 @@ function _drawPriceChart() {
   for (let i = 1; i < prices.length; i++) if (prices[i] > athVal) { athVal = prices[i]; athIdx = i; }
 
   const up = prices[prices.length - 1] >= prices[0];
-  const color = up ? "#34d399" : "#f87171";
+  const color = up ? "#5fd99a" : "#ff9288";
 
   // ATH highlight overlay (single visible point)
   const athPointRadius = prices.map((_, i) => i === athIdx ? 5 : 0);
-  const athPointColor  = prices.map((_, i) => i === athIdx ? "#fbbf24" : "rgba(0,0,0,0)");
-  const athPointBorder = prices.map((_, i) => i === athIdx ? "#11151d" : "rgba(0,0,0,0)");
+  const athPointColor  = prices.map((_, i) => i === athIdx ? "#f3c969" : "rgba(0,0,0,0)");
+  const athPointBorder = prices.map((_, i) => i === athIdx ? "#15282c" : "rgba(0,0,0,0)");
 
   priceChartInstance = new Chart(ctx, {
     type: "line",
@@ -3018,7 +3041,7 @@ function _drawPriceChart() {
       labels,
       datasets: [{
         data: prices, borderColor: color, borderWidth: 2,
-        backgroundColor: up ? "rgba(52,211,153,0.10)" : "rgba(248,113,113,0.10)",
+        backgroundColor: up ? "rgba(95,217,154,0.10)" : "rgba(255,146,136,0.10)",
         fill: true, tension: 0.25,
         pointRadius: athPointRadius,
         pointBackgroundColor: athPointColor,
@@ -3026,7 +3049,7 @@ function _drawPriceChart() {
         pointBorderWidth: 2,
         pointHoverRadius: 5,
         pointHoverBackgroundColor: color,
-        pointHoverBorderColor: "#11151d",
+        pointHoverBorderColor: "#15282c",
         pointHoverBorderWidth: 2,
       }]
     },
@@ -3034,8 +3057,8 @@ function _drawPriceChart() {
       responsive: true, maintainAspectRatio: false,
       interaction: { mode: "index", intersect: false },
       plugins: { legend: { display: false }, tooltip: {
-        backgroundColor: "#11151d", borderColor: "rgba(255,255,255,0.08)",
-        borderWidth: 1, titleColor: "#f5f7fa", bodyColor: "#b6bdcb",
+        backgroundColor: "#15282c", borderColor: "rgba(255,255,255,0.08)",
+        borderWidth: 1, titleColor: "#f5f9f7", bodyColor: "#cbd8d5",
         padding: 10, displayColors: false,
         callbacks: {
           title: (items) => items.length ? items[0].label : "",
@@ -3046,8 +3069,8 @@ function _drawPriceChart() {
         }
       } },
       scales: {
-        x: { ticks: { color: "#6b7382", maxRotation: 0, autoSkip: true, maxTicksLimit: 6 }, grid: { display: false } },
-        y: { ticks: { color: "#6b7382", callback: v => `$${fmt(v, 0)}` }, grid: { color: "rgba(255,255,255,0.04)" } }
+        x: { ticks: { color: "#a3b5b2", maxRotation: 0, autoSkip: true, maxTicksLimit: 6 }, grid: { display: false } },
+        y: { ticks: { color: "#a3b5b2", callback: v => `$${fmt(v, 0)}` }, grid: { color: "rgba(255,255,255,0.07)" } }
       }
     }
   });
@@ -3145,9 +3168,9 @@ function renderDcfChart(fcfData) {
 
   // Color theme per scenario
   const themes = {
-    base: { proj: "#5eead4", projBg: "rgba(94,234,212,0.20)", disc: "#60a5fa", discBg: "rgba(96,165,250,0.20)" },
-    bull: { proj: "#34d399", projBg: "rgba(52,211,153,0.20)",  disc: "#5eead4", discBg: "rgba(94,234,212,0.20)" },
-    bear: { proj: "#f87171", projBg: "rgba(248,113,113,0.20)", disc: "#fbbf24", discBg: "rgba(251,191,36,0.20)" },
+    base: { proj: "#5eead4", projBg: "rgba(94,234,212,0.20)", disc: "#8fc1ee", discBg: "rgba(96,165,250,0.20)" },
+    bull: { proj: "#5fd99a", projBg: "rgba(95,217,154,0.20)",  disc: "#5eead4", discBg: "rgba(94,234,212,0.20)" },
+    bear: { proj: "#ff9288", projBg: "rgba(255,146,136,0.20)", disc: "#f3c969", discBg: "rgba(251,191,36,0.20)" },
   };
   const t = themes[which];
 
@@ -3231,10 +3254,10 @@ function renderDcfChart(fcfData) {
   const refDatasets = refScenarios.map(k => {
     const sim = projectScenario(_LAST_DATA, k);
     if (!sim) return null;
-    const c = k === "bull" ? "#34d399" : k === "bear" ? "#f87171" : "#94a3b8";
+    const c = k === "bull" ? "#5fd99a" : k === "bear" ? "#ff9288" : "#94a3b8";
     return {
       type: "line",
-      label: `${k === "bull" ? "▴ Bull" : k === "bear" ? "▾ Bear" : "◆ Base"} (FCF, reference)`,
+      label: `${k === "bull" ? "Bull" : k === "bear" ? "Bear" : "Base"} (FCF, reference)`,
       data: sim.projected,
       borderColor: c,
       backgroundColor: "rgba(0,0,0,0)",
@@ -3265,21 +3288,21 @@ function renderDcfChart(fcfData) {
       responsive: true, maintainAspectRatio: false,
       animation: { duration: 600, easing: "easeOutQuart" },
       plugins: {
-        legend: { labels: { color: "#b6bdcb", font: { size: 11 }, usePointStyle: true } },
+        legend: { labels: { color: "#cbd8d5", font: { size: 13 }, usePointStyle: true, boxWidth: 8, boxHeight: 8, padding: 16 } },
         tooltip: {
-          backgroundColor: "#11151d", borderColor: "rgba(255,255,255,0.08)",
+          backgroundColor: "#15282c", borderColor: "rgba(255,255,255,0.08)",
           borderWidth: 1, padding: 12,
-          titleColor: "#f5f7fa", bodyColor: "#b6bdcb",
+          titleColor: "#f5f9f7", bodyColor: "#cbd8d5",
           callbacks: { label: c => `${c.dataset.label}: $${fmt(c.parsed.y, 2)}B` }
         }
       },
       scales: {
-        x: { ticks: { color: "#6b7382" }, grid: { display: false } },
-        y: { ticks: { color: "#6b7382",
+        x: { ticks: { color: "#a3b5b2" }, grid: { display: false } },
+        y: { ticks: { color: "#a3b5b2",
                       callback: v => v >= 1000 ? `$${fmt(v/1000, 1)}T`
                                               : v >= 1    ? `$${fmt(v, 0)}B`
                                               : `$${fmt(v * 1000, 0)}M` },
-             grid: { color: "rgba(255,255,255,0.04)" } }
+             grid: { color: "rgba(255,255,255,0.07)" } }
       }
     }
   });
@@ -3382,7 +3405,7 @@ async function renderFinancialsTabs(d) {
     const bodyRows = rows.map(r => {
       if (r.section) {
         // Section header row, visually distinct
-        return `<tr class="fin-section-row"><td colspan="${1 + headers.length}" style="text-align:left; padding-top: 14px; color: var(--accent); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; font-size: 11px;">${escHtml(r.label)}</td></tr>`;
+        return `<tr class="fin-section-row"><td colspan="${1 + headers.length}" style="text-align:left; padding-top: 22px; color: var(--ink-primary); font-weight: 600;">${escHtml(r.label)}</td></tr>`;
       }
       return `<tr><td style="text-align:left">${escHtml(r.label)}</td>${(r.values || []).map(v => `<td>${v == null ? NA : fmtBig(v)}</td>`).join("")}</tr>`;
     }).join("");
@@ -4404,8 +4427,8 @@ function renderWatchlistPage() {
           ${escHtml(it.ticker)}
         </button>
         <span class="pf-item__name">${escHtml(it.name || "")}</span>
-        <span class="pf-item__price">${priceTxt}${asOf ? `<em class="pf-item__asof">${asOf}</em>` : ""}</span>
-        <span class="pf-item__price">${ivTxt}</span>
+        <span class="pf-item__price"><small data-i18n="tp.price">${t("tp.price", "Price")}</small>${priceTxt}${asOf ? `<em class="pf-item__asof">${asOf}</em>` : ""}</span>
+        <span class="pf-item__price"><small data-i18n="tp.est">${t("tp.est", "Estimate")}</small>${ivTxt}</span>
         <span class="pf-item__grade-cell">${itemGradeChip(it)}</span>
         <button class="pf-item__remove" data-wl-remove="${escHtml(it.ticker)}"
                 type="button" aria-label="Remove ${escHtml(it.ticker)}">×</button>
@@ -4554,7 +4577,7 @@ function setupAddPortfolioButton() {
     if (pfHas(t)) {
       pfRemove(t);
       btn.classList.remove("starred");
-      txt.textContent = "★ Add to Portfolio";
+      txt.textContent = "Add to Portfolio";
       return;
     }
     if (!(await requireAuthWithRedirectIntent("portfolio"))) return;
@@ -4573,7 +4596,7 @@ function setupAddPortfolioButton() {
       grade: _LAST_DATA.valus_grade?.grade || null,
     });
     btn.classList.add("starred");
-    txt.textContent = "★ In Portfolio";
+    txt.textContent = "In Portfolio";
   };
 }
 
@@ -4583,10 +4606,10 @@ function syncAddPortfolioButtonForCurrent() {
   if (!btn || !_LAST_DATA) return;
   if (pfHas(_LAST_DATA.ticker)) {
     btn.classList.add("starred");
-    txt.textContent = "★ In Portfolio";
+    txt.textContent = "In Portfolio";
   } else {
     btn.classList.remove("starred");
-    txt.textContent = "★ Add to Portfolio";
+    txt.textContent = "Add to Portfolio";
   }
 }
 
@@ -4641,8 +4664,8 @@ function closePortfolioPage() {
 }
 
 const SECTOR_PALETTE = [
-  "#5eead4", "#34d399", "#60a5fa", "#a78bfa",
-  "#fbbf24", "#f472b6", "#f87171", "#fb923c",
+  "#5eead4", "#5fd99a", "#8fc1ee", "#a78bfa",
+  "#f3c969", "#f472b6", "#ff9288", "#fb923c",
 ];
 
 function getSectorColor(idx) { return SECTOR_PALETTE[idx % SECTOR_PALETTE.length]; }
@@ -4702,7 +4725,7 @@ function renderPortfolioPage() {
       <div class="pf-item" data-pf-ticker="${escHtml(it.ticker)}">
         <button type="button" class="pf-item__ticker" data-pf-open="${escHtml(it.ticker)}">${escHtml(it.ticker)}</button>
         <span class="pf-item__name">${escHtml(it.name || "")}</span>
-        <span class="pf-item__price">${it.price != null ? fmtPrice(it.price) : NA}</span>
+        <span class="pf-item__price"><small data-i18n="tp.price">${t("tp.price", "Price")}</small>${it.price != null ? fmtPrice(it.price) : NA}</span>
         <span class="pf-item__grade-cell">${itemGradeChip(it)}</span>
         <button class="pf-item__remove" data-pf-remove="${escHtml(it.ticker)}" aria-label="Remove">✕</button>
       </div>
@@ -4797,23 +4820,24 @@ function renderPortfolioPage() {
         datasets: [{
           data:            sectors.map(([, n]) => n),
           backgroundColor: colors,
-          borderColor:     "#0e131c",
-          borderWidth:     2,
-          hoverOffset:     6,
+          borderWidth:     0,
+          borderRadius:    5,
+          spacing:         3,
+          hoverOffset:     4,
         }],
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        cutout: "62%",
+        cutout: "70%",
         plugins: {
           legend: { display: false },
           tooltip: {
-            backgroundColor: "#11151d",
+            backgroundColor: "#15282c",
             borderColor: "rgba(255,255,255,0.08)",
             borderWidth: 1,
-            titleColor: "#f5f7fa",
-            bodyColor:  "#b6bdcb",
+            titleColor: "#f5f9f7",
+            bodyColor:  "#cbd8d5",
             callbacks: {
               label: (c) => {
                 const n   = c.parsed;
@@ -4847,6 +4871,11 @@ const LYNCH_LABELS = {
   fastGrower: "Fast Growers", stalwart: "Stalwarts", slowGrower: "Slow Growers",
   cyclical: "Cyclicals", turnaround: "Turnarounds", assetPlay: "Asset Plays",
 };
+// Ring colours per verdict tier, cheapest first.
+const TIER_COLORS = {
+  deep_discount: "#3fbf86", discount: "#8fe3b8", fair_value: "#8fc1ee",
+  growth: "#f3c969", excellence: "#f5a05f", miracle: "#ff9288",
+};
 let _pfLynchPieInstance = null;
 function destroyLynchPie() {
   if (_pfLynchPieInstance) {
@@ -4875,14 +4904,18 @@ function renderLynchAllocation(items) {
     byCat[label] = (byCat[label] || 0) + 1;
     classified++;
   });
-  const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+  // Lynch groups go largest first; verdicts run from cheap to expensive.
+  const order = Object.keys(TIER_COLORS).map(tierLabelFor);
+  const cats = Object.entries(byCat).sort((a, b) =>
+    _LYNCH_ENABLED ? b[1] - a[1] : order.indexOf(a[0]) - order.indexOf(b[0]));
   if (!classified || !cats.length) {
     if (card) card.classList.add("hidden");
     destroyLynchPie();
     return;
   }
   if (card) card.classList.remove("hidden");
-  const colors = cats.map((_, idx) => getSectorColor(idx));
+  const colors = cats.map(([label], idx) =>
+    (!_LYNCH_ENABLED && Object.values(TIER_COLORS)[order.indexOf(label)]) || getSectorColor(idx));
   if (totalEl) totalEl.innerHTML =
     `<div class="pf-alloc-total__num">${classified}</div>` +
     `<div class="pf-alloc-total__lbl">classified</div>`;
@@ -4903,18 +4936,19 @@ function renderLynchAllocation(items) {
         datasets: [{
           data:            cats.map(([, n]) => n),
           backgroundColor: colors,
-          borderColor:     "#0e131c",
-          borderWidth:     2,
-          hoverOffset:     6,
+          borderWidth:     0,
+          borderRadius:    5,
+          spacing:         3,
+          hoverOffset:     4,
         }],
       },
       options: {
-        responsive: true, maintainAspectRatio: false, cutout: "62%",
+        responsive: true, maintainAspectRatio: false, cutout: "70%",
         plugins: {
           legend: { display: false },
           tooltip: {
-            backgroundColor: "#11151d", borderColor: "rgba(255,255,255,0.08)", borderWidth: 1,
-            titleColor: "#f5f7fa", bodyColor: "#b6bdcb",
+            backgroundColor: "#15282c", borderColor: "rgba(255,255,255,0.08)", borderWidth: 1,
+            titleColor: "#f5f9f7", bodyColor: "#cbd8d5",
             callbacks: {
               label: (c) => {
                 const n = c.parsed;
@@ -5180,18 +5214,19 @@ function buildStrategyPies() {
         datasets: [{
           data:            s.allocation.map(a => a.pct),
           backgroundColor: colors,
-          borderColor:     "#0e131c",
-          borderWidth:     2,
-          hoverOffset:     6,
+          borderWidth:     0,
+          borderRadius:    5,
+          spacing:         3,
+          hoverOffset:     4,
         }],
       },
       options: {
-        responsive: true, maintainAspectRatio: false, cutout: "58%",
+        responsive: true, maintainAspectRatio: false, cutout: "70%",
         plugins: {
           legend: { display: false },
           tooltip: {
-            backgroundColor: "#11151d", borderColor: "rgba(255,255,255,0.08)", borderWidth: 1,
-            titleColor: "#f5f7fa", bodyColor: "#b6bdcb",
+            backgroundColor: "#15282c", borderColor: "rgba(255,255,255,0.08)", borderWidth: 1,
+            titleColor: "#f5f9f7", bodyColor: "#cbd8d5",
             callbacks: { label: (c) => `${c.label}: ${c.parsed}%` },
           },
         },
@@ -6005,7 +6040,7 @@ function updateAuthControl() {
   const accessBadge = $("accessBadge");
   if (accessBadge) {
     if (_UNLIMITED_ACCESS || _IS_PLUS) {
-      accessBadge.textContent = _UNLIMITED_ACCESS ? "✦ Team" : "✦ VALUS+";
+      accessBadge.textContent = _UNLIMITED_ACCESS ? "Team" : "VALUS+";
       accessBadge.classList.remove("hidden");
     } else {
       accessBadge.classList.add("hidden");
@@ -6307,13 +6342,20 @@ const I18N = {
     "nav.backStocks": "Volver a las acciones",
     "onb.title": "¿Primera vez aquí? Léelo en 20 segundos.",
     "onb.text": "VALUS estima el <strong>valor justo</strong> de cada acción con un modelo de <strong>flujo de caja descontado (DCF)</strong> a 10 años, proyectando los flujos futuros al presente y dividiéndolos entre el número de acciones. Compáralo con el precio de mercado y obtienes un <strong>margen de seguridad</strong> (MOS). Cuanto mayor sea el descuento, mejor será la <strong>calificación A-F</strong>.",
-    "onb.gotit": "Entendido ✓",
-    "hero.title": "Busca cualquier acción.<br/>Entiende su valoración al instante.",
-    "hero.subtitle": "Modelo DCF gratuito a 10 años, estimación de valor intrínseco, margen de seguridad y un desglose transparente de cada supuesto: rigor de nivel institucional para estudiantes e inversores curiosos.",
+    "onb.gotit": "Entendido",
+    "hero.title": "¿Cuánto vale realmente esta&nbsp;acción?",
+    "hero.subtitle": "Escribe un ticker. VALUS estima un rango de valor justo a partir del flujo de caja de la empresa, lo compara con el precio de hoy y muestra cada supuesto que hay detrás.",
+    "home.compare": "Comparar dos o tres acciones",
+    "spec.name": "Empresa de ejemplo",
+    "spec.tag": "Cómo leer un resultado",
+    "spec.read": "<strong>El cristal es lo que parece valer el negocio. La línea es el precio.</strong> Aquí el precio ha caído por debajo de todo nuestro rango estimado.",
+    "tp.price": "Precio",
+    "tp.est": "Estimación",
+    "tp.above": "Nuestra estimación está un {n}% por encima del precio",
     "home.topPicks": "Mejores selecciones",
     "home.topPicksSub": "VALUS cree que estas son las más infravaloradas ahora mismo",
     "home.trending": "Tendencia de hoy",
-    "search.ph": "Ticker o empresa (p. ej. AAPL, Microsoft, Berkshire)",
+    "search.ph": "Ticker o empresa, como AAPL",
     "search.analyze": "Analizar",
     "sort.ticker": "Ticker",
     "sort.mos": "MOS",
@@ -6438,13 +6480,20 @@ const I18N = {
     "nav.backStocks": "返回股票",
     "onb.title": "第一次来？20 秒读懂。",
     "onb.text": "VALUS 用 10 年期<strong>现金流折现（DCF）</strong>模型估算每只股票的<strong>合理价值</strong>，把未来现金折算到今天再除以股本。将其与市场价格比较，就得到<strong>安全边际</strong>（MOS）。折价越大，<strong>A-F 评级</strong>越高。",
-    "onb.gotit": "知道了 ✓",
-    "hero.title": "搜索任意股票。<br/>立即看懂它的估值。",
-    "hero.subtitle": "免费 10 年期 DCF 模型、内在价值估算、安全边际，以及对每个假设的透明拆解，为学习者与好奇的投资者提供机构级的严谨。",
+    "onb.gotit": "知道了",
+    "hero.title": "这只股票到&#8288;底值多少钱？",
+    "hero.subtitle": "输入股票代码。VALUS 会根据公司的现金流估算一个合理价值区间，与今天的价格对比，并展示背后的每一个假设。",
+    "home.compare": "对比两到三只股票",
+    "spec.name": "示例公司",
+    "spec.tag": "如何解读结果",
+    "spec.read": "<strong>玻璃区域是这家公司看起来值多少，线条是股价。</strong>在这个例子里，股价已跌到我们整个估算区间之下。",
+    "tp.price": "价格",
+    "tp.est": "估算",
+    "tp.above": "我们的估算比价格高 {n}%",
     "home.topPicks": "精选推荐",
     "home.topPicksSub": "VALUS 认为这些目前最被低估",
     "home.trending": "今日热门",
-    "search.ph": "股票代码或公司（如 AAPL、Microsoft、Berkshire）",
+    "search.ph": "股票代码或公司，如 AAPL",
     "search.analyze": "分析",
     "sort.ticker": "代码",
     "sort.mos": "安全边际",
@@ -7171,7 +7220,7 @@ function setupSubmitToLeaderboard() {
   publishBtn.onclick = async () => {
     const items = pfRead();
     if (items.length === 0) {
-      publishBtn.textContent = t("pf.addFirst", "Add stocks first") + " ★";
+      publishBtn.textContent = t("pf.addFirst", "Add stocks first");
       setTimeout(() => { publishBtn.innerHTML = ic("trophy") + " " + escHtml(t("pf.publish", "Publish")); }, 1500);
       return;
     }
@@ -7475,18 +7524,23 @@ function renderHomepageTopPicks(items) {
   if (picks.length < 3) { root.classList.add("hidden"); return; }
   root.classList.remove("hidden");
   row.innerHTML = picks.map(it => {
-    const g = mosToGrade(it.mos);
-    const sign = it.mos >= 0 ? "+" : "";
-    const pct  = `${sign}${fmt(it.mos, 1)}%`;
+    // The pane is the estimate; the solid part is how much of it the price
+    // covers.  mos is the gap as a share of the price.
+    const covered = it.iv > 0 && it.price > 0 ? Math.min(100, it.price / it.iv * 100) : null;
+    const above = t("tp.above", "Our estimate is {n}% above the price").replace("{n}", fmt(it.mos, 0));
     return `
-      <button class="home-toppick" type="button" data-home-pick="${escHtml(it.ticker)}"
-              title="VALUS grade ${g} · ${pct}">
-        <span class="valus-grade is-static" data-grade="${g}">
-          <span class="valus-grade__letter">${g}</span>
-          <span class="valus-grade__label">${pct}</span>
+      <button class="home-toppick" type="button" data-home-pick="${escHtml(it.ticker)}" title="${escHtml(above)}">
+        <span class="home-toppick__top">
+          <span class="home-toppick__ticker">${escHtml(it.ticker)}</span>
+          <span class="home-toppick__gap">+${fmt(it.mos, 0)}%</span>
         </span>
-        <span class="home-toppick__ticker">${escHtml(it.ticker)}</span>
         <span class="home-toppick__name">${escHtml(it.name || "")}</span>
+        ${covered == null ? "" : `
+        <span class="home-toppick__bar" aria-hidden="true"><i style="--w:${fmt(covered, 1)}%"></i></span>
+        <span class="home-toppick__nums">
+          <span><b>${fmtPrice(it.price)}</b> <span data-i18n="tp.price">${t("tp.price", "Price")}</span></span>
+          <span><b>${fmtPrice(it.iv)}</b> <span data-i18n="tp.est">${t("tp.est", "Estimate")}</span></span>
+        </span>`}
       </button>`;
   }).join("");
   row.querySelectorAll("[data-home-pick]").forEach(btn => {
@@ -7534,6 +7588,7 @@ async function refreshAnalyzeTick(ticker) {
     // periodic update should be subtle, not draw the eye every tick.
     const priceEl = document.getElementById("vPrice");
     if (priceEl) priceEl.textContent = fmtPrice(q.price);
+    renderPriceLens(_LAST_DATA);
     const pctEl = document.getElementById("vMosPct");
     if (pctEl && !_LAST_DATA.extreme_mos_flag) {
       // Mirror renderHeroVerdict: low/medium-confidence IVs keep their chip
@@ -7624,7 +7679,7 @@ function renderSharedList(items) {
       <div class="pf-item" data-pf-ticker="${escHtml(it.ticker)}">
         <button type="button" class="pf-item__ticker" data-pf-open="${escHtml(it.ticker)}">${escHtml(it.ticker)}</button>
         <span class="pf-item__name">${escHtml(it.name || "")}</span>
-        <span class="pf-item__price">${it.price != null ? fmtPrice(it.price) : NA}</span>
+        <span class="pf-item__price"><small data-i18n="tp.price">${t("tp.price", "Price")}</small>${it.price != null ? fmtPrice(it.price) : NA}</span>
         <span class="pf-item__mos ${mosClass}">${it.mos != null ? fmtPct(it.mos) : NA}</span>
       </div>
     `;
@@ -7664,7 +7719,7 @@ function setupSharePortfolio() {
   shareBtn.onclick = () => {
     const items = pfRead();
     if (items.length === 0) {
-      shareBtn.textContent = t("pf.addFirst", "Add stocks first") + " ★";
+      shareBtn.textContent = t("pf.addFirst", "Add stocks first");
       setTimeout(() => { shareBtn.textContent = "↗ " + t("pf.share", "Share"); }, 1500);
       return;
     }
