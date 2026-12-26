@@ -6,6 +6,10 @@
   <meta name="description" content="Search any stock and see what the company looks worth: a fair value range, the four assumptions behind it, and what today's price needs. Free. For learning, not financial advice."/>
   <title>VALUS · What is this stock worth? Free fair value estimates</title>
   <link rel="canonical" href="/"/>
+  {% if shared %}{% set share_title = "What is " ~ shared ~ " actually worth?" %}{% set share_path = "/?t=" ~ shared %}
+  {% else %}{% set share_title = "What is this stock actually worth?" %}{% endif %}
+  {% set share_text = "The sanity check on the AI boom. See what the business looks worth, and what you have to believe to pay today's price. Free." %}
+  {% include '_share.html' %}
   <!-- For AI agents: what is here, and how to ask for it without this page. -->
   <link rel="alternate" type="text/plain" href="/llms.txt" title="VALUS for AI agents"/>
   <link rel="service-desc" type="application/json" href="/openapi.json"/>
@@ -19,8 +23,6 @@
   <meta name="apple-mobile-web-app-capable" content="yes"/>
   <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
   <meta name="apple-mobile-web-app-title" content="VALUS"/>
-  <link rel="apple-touch-icon" href="/static/icon.svg"/>
-  <link rel="icon" href="/static/icon.svg" type="image/svg+xml"/>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap" rel="stylesheet"/>
@@ -306,23 +308,6 @@
 <!-- ── HERO SEARCH ────────────────────────────────────────────────────── -->
 <section class="hero">
   <div class="container">
-    <!-- First-visit onboarding callout (Phase 8d).  Hidden by default;
-         shown once via JS when valus.onboarded.v1 isn't in localStorage.
-         Dismissing sets the flag so it never returns. -->
-    <aside class="onboarding-callout hidden" id="onboardingCallout" role="note" aria-labelledby="onboardingCalloutTitle">
-      <div class="onboarding-callout__body">
-        <h3 class="onboarding-callout__title" id="onboardingCalloutTitle" data-i18n="onb.title">First time here? Read this in 20 seconds.</h3>
-        <p class="onboarding-callout__text" data-i18n-html="onb.text">
-          VALUS estimates each stock's <strong>fair value</strong> with a 10-year
-          <strong>discounted cash flow (DCF)</strong> model, projecting future cash
-          back to today and dividing by share count. Compare that to the market price
-          and you get a <strong>margin of safety</strong> (MOS). The bigger the
-          discount, the better the <strong>A-F grade</strong>.
-        </p>
-      </div>
-      <button class="onboarding-callout__close" id="onboardingCalloutClose" type="button" aria-label="Dismiss" data-i18n="onb.gotit">Got it</button>
-    </aside>
-
     <div class="hero__grid">
     <div class="hero__lead">
     <h1 class="hero__title" data-i18n-html="hero.title">What is this stock actually&nbsp;worth?</h1>
@@ -489,14 +474,10 @@
       <button class="modal__close" data-modal-close aria-label="Close">✕</button>
     </div>
     <div class="modal__body">
-      <p class="plus-intro" data-i18n-html="plus.intro">Unlock the institutional toolkit for <strong>$2 / month</strong>.</p>
+      <p class="plus-intro" data-i18n-html="plus.intro">Everything on a stock page is free. VALUS+ takes away the limits for <strong>$2 a month</strong>.</p>
       <ul class="plus-perks">
-        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk1"><strong>Unlimited searches.</strong> No daily cap on any ticker.</div></li>
-        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk2"><strong>Scenario analysis</strong>, bear / base / bull weighted fair value.</div></li>
-        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk3"><strong>Insider trading</strong>, Form 4 filings for every ticker.</div></li>
-        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk4"><strong>5-year valuation history</strong>, model IV vs market price replay.</div></li>
-        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk5"><strong>Publish to leaderboard</strong>, flex your undervalued picks.</div></li>
-        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk6"><strong>Priority data refresh</strong>, fresher caches on every analyze.</div></li>
+        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk1"><strong>Unlimited searches.</strong> A free account can run out after 8 stocks a day.</div></li>
+        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk2"><strong>Unlimited portfolios.</strong> A free account gets 3.</div></li>
       </ul>
       <div class="plus-cta-row">
         <button class="copy-btn" data-modal-close type="button" data-i18n="common.maybeLater">Maybe later</button>
@@ -508,9 +489,7 @@
         Secure checkout via Stripe. Cancel anytime, your access continues through the current billing period.
       </p>
       <p class="signin-not-configured hidden" id="plusNotConfigured">
-        <svg class="ic" aria-hidden="true"><use href="#vi-alert"></use></svg> Subscription checkout is not yet configured on this deployment.  The
-        owner needs to set <code>STRIPE_SECRET_KEY</code>, <code>STRIPE_PRICE_ID</code>,
-        and <code>STRIPE_WEBHOOK_SECRET</code> environment variables.
+        Checkout is not open right now. Please try again later.
       </p>
     </div>
   </div>
@@ -526,12 +505,17 @@
     </div>
     <div class="modal__body">
       <p class="signin-intent" id="signInIntent">Sign in to continue.</p>
-      <p class="signin-detail" data-i18n="signin.detail">
-        VALUS is free to use without an account, search any stock, drag the
-        DCF sliders, browse the leaderboard, all without signing in.  Sign in
-        only when you want to save a portfolio across devices or publish to
-        the public leaderboard.
-      </p>
+      <p class="signin-detail" id="signInDetail" data-i18n="signin.detail">You can also use VALUS without an account. Guests get 5 free searches a day.</p>
+
+      <!-- Shown instead of the Google button inside another app's browser, where
+           Google refuses to sign anyone in. -->
+      <div class="signin-browser hidden" id="signInBrowser">
+        <p id="signInBrowserText"></p>
+        <div class="signin-browser__link">
+          <input type="text" id="signInBrowserLink" readonly aria-label="Link to this page"/>
+          <button class="copy-btn copy-btn--primary" id="signInBrowserCopy" type="button" data-i18n="signin.copy">Copy link</button>
+        </div>
+      </div>
 
       <button class="signin-google" id="googleSignInBtn" type="button">
         <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
@@ -544,9 +528,7 @@
       </button>
 
       <p class="signin-not-configured hidden" id="signInNotConfigured">
-        <svg class="ic" aria-hidden="true"><use href="#vi-alert"></use></svg> Sign-in is not yet configured on this deployment.  The owner needs
-        to set <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>, and
-        <code>SECRET_KEY</code> environment variables.
+        Sign-in is not open right now. Please try again later.
       </p>
 
       <button class="copy-btn" data-modal-close type="button" style="margin-top: 16px; width: 100%;" data-i18n="common.maybeLater">

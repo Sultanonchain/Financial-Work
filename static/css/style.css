@@ -376,6 +376,10 @@ a.auth-menu__btn { text-decoration: none; }
   line-height: 1.55;
   margin: 0 0 var(--space-5);
 }
+.signin-browser p { margin: 0 0 14px; font-size: 16px; line-height: 1.5; color: var(--ink-secondary); }
+.signin-browser__link { display: flex; gap: 8px; }
+.signin-browser__link input { flex: 1; min-width: 0; height: 44px; padding: 0 12px; border: 1px solid rgba(23,25,28,0.42); border-radius: var(--radius); background: #fff; font: inherit; font-size: 16px; color: var(--ink-primary); }
+.signin-browser__link .copy-btn { flex: none; min-height: 44px; }
 .signin-google {
   width: 100%;
   display: inline-flex; align-items: center; justify-content: center; gap: 12px;
@@ -670,7 +674,6 @@ body.is-viewing .hero__lead { display: block; }
 body.is-viewing .hero__title,
 body.is-viewing .hero__subtitle,
 body.is-viewing .hero .specimen,
-body.is-viewing .hero .onboarding-callout,
 body.is-viewing .hero .home-toppicks,
 body.is-viewing .hero .trending-row,
 body.is-viewing .hero .hero-compare { display: none; }
@@ -756,7 +759,7 @@ body.is-viewing .search-input { font-size: 16px; padding: 0 10px; }
 /* Narrow phones: the hint text matters more than the magnifier. */
 @media (max-width: 400px) {
   .search-bar__icon { display: none; }
-  .search-input { padding-left: 14px; }
+  .search-input { padding-left: 2px; }
 }
 
 .advanced-field { display: flex; flex-direction: column; gap: 6px; text-align: left; min-width: 0; }
@@ -3177,31 +3180,6 @@ display: grid; grid-template-columns: 44px 1fr; align-items: baseline; gap: 14px
   from { opacity: 0; transform: translateY(6px); }
   to   { opacity: 1; transform: translateY(0); }
 }/* Respect users who've asked the OS for reduced motion. */
-/* ── (d) First-visit onboarding callout ──────────────────────────────
-   Sits above the hero title on first load; dismissable; never returns
-   once dismissed (localStorage: valus.onboarded.v1). */
-.onboarding-callout {
-display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 24px;
-  margin: -28px 0 40px; padding: 0 0 26px;
-  border-bottom: 1px solid var(--hairline);
-}
-.onboarding-callout.hidden { display: none; }
-.onboarding-callout__body { min-width: 0; }
-.onboarding-callout__title { margin: 0 0 4px; font-size: 17px; font-weight: 600; letter-spacing: -0.015em; }
-.onboarding-callout__text { margin: 0; max-width: 84ch; font-size: 15px; line-height: 1.5; color: var(--ink-secondary); }
-.onboarding-callout__text strong { color: var(--ink-primary); font-weight: 600; }
-.onboarding-callout__close {
-min-height: 44px; padding: 0 18px;
-  background: transparent; border: 1px solid rgba(23,25,28,0.42); border-radius: var(--radius);
-  color: var(--ink-primary); font: inherit; font-size: 15px; font-weight: 500;
-  white-space: nowrap; cursor: pointer;
-}
-.onboarding-callout__close:hover { background: var(--ink-primary); color: #fff; }
-@media (max-width: 640px) {
-  .onboarding-callout { grid-template-columns: minmax(0, 1fr); gap: 14px; margin: 0 0 28px; padding: 0 0 22px; }
-  .onboarding-callout__close { justify-self: start; }
-}
-
 /* ════════════════════════════════════════════════════════════════════════
    Homepage Top Picks: a price list
    ════════════════════════════════════════════════════════════════════════

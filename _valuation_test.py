@@ -129,6 +129,9 @@ check("a price nothing can explain gets no made-up answer",
 check("a steady company keeps its marks", GOOD["steady"]["confidence"] == "high", GOOD["steady"]["confidence"])
 almost = V.value_company(firm(price=GOOD["steady"]["value"] * 3))
 check("a dear price alone does not make a steady company low", almost["confidence"] == "moderate", almost["confidence"])
+for times in (2.05, 2.2, 3, 5):
+    far = V.value_company(firm(price=GOOD["steady"]["value"] * times))
+    check(f"never sure of itself when the price is {times} times the estimate", far["confidence"] != "high", far["confidence"])
 slim = V.price_needs(GOOD["thin"]["facts"], GOOD["thin"]["assumptions"], GOOD["thin"]["value"] * 1.5)
 check("growth is tried before margins", slim["moved"] == ["growth"], str(slim["moved"]))
 

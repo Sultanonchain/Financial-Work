@@ -608,7 +608,7 @@ def _confidence(d, built, low, high, value):
     elif width > 0.60:
         lose(25, "The range is wide", "The range is wide, so lean on the range and not the single number.")
     price = _num(d.get("price"))
-    if price and value > 0 and not 0.4 < value / price < 2.5:
+    if price and value > 0 and not 0.5 < value / price < 2.0:
         # The market can be wrong, but by this much it more often knows
         # something the accounts do not show yet.
         far = not 0.25 < value / price < 4.0

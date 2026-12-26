@@ -143,7 +143,7 @@ METHOD = [
             "It is not solidly profitable today.",
             "There are fewer than three years of accounts.",
             "The estimate already needs the profit margin to at least double from today.",
-            "The estimate is less than 40% or more than 250% of the price. The market can be wrong, but "
+            "The estimate is less than half the price, or more than double it. The market can be wrong, but "
             "by that much it more often knows something the accounts do not show yet. It loses more marks "
             "below 25% or above 400%.",
             "No analyst has published a sales forecast.",

@@ -8,9 +8,8 @@
   <link rel="canonical" href="/stocks/{{ ticker|lower }}"/>
   <link rel="alternate" type="text/markdown" href="/stocks/{{ ticker|lower }}.md" title="This page as plain text"/>
   <link rel="alternate" type="application/json" href="/api/v1/valuation/{{ ticker }}" title="This page as JSON"/>
-  <meta property="og:title" content="{{ ticker }} fair value · VALUS"/>
-  <meta property="og:description" content="{% if b %}{{ b.summary }}{% else %}What {{ ticker }} looks worth, with every assumption shown.{% endif %}"/>
-  <meta property="og:type" content="website"/>
+  {% set share_title = "What is " ~ ticker ~ " actually worth?" %}{% set share_text = b.summary if b else "What " ~ ticker ~ " looks worth, with every assumption shown." %}
+  {% include '_share.html' %}
   <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}"/>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap" rel="stylesheet"/>
   {% if jsonld %}<script type="application/ld+json">{{ jsonld|safe }}</script>{% endif %}
