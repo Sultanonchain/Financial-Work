@@ -10,9 +10,9 @@ two outputs:
     python3 scripts/valuation_check.py --port 5077 > /tmp/after.txt
     diff /tmp/before.txt /tmp/after.txt
 
-It reports, per ticker: the discount-rate inputs, both growth stages, each
-scenario card's label and value, the hero range, fair value, and the latest
-Valuation History entry -- plus the invariants those numbers have to satisfy,
+It reports, per ticker: the discount-rate inputs, the four assumptions with their
+low and high cases, the range, fair value, and the latest Valuation History
+entry -- plus the invariants those numbers have to satisfy,
 so an ordering or weighting bug shows up as a FAIL line rather than as a
 number you have to eyeball.
 
@@ -26,7 +26,6 @@ import urllib.parse
 import urllib.request
 
 TICKERS = ["AAPL", "JNJ", "MSFT", "KO", "NVDA"]
-SCENARIOS = ["bear", "base", "bull"]
 
 
 def get(base, path, **params):
@@ -62,11 +61,9 @@ def report(base, ticker):
     kd  = d.get("cost_of_debt")
     wacc = d.get("wacc")
     tax = d.get("tax_rate")
-    s1, s2 = d.get("stage1_growth"), d.get("stage2_growth")
-    tg  = d.get("terminal_growth")
     iv  = d.get("intrinsic_value")
     lo, hi = d.get("iv_range_low"), d.get("iv_range_high")
-    sc  = d.get("scenarios") or {}
+    model = d.get("model") or {}
 
     print(f"  price {num(px)}   fair value {num(iv)}   "
           f"tier {(d.get('priced_for') or {}).get('label')!r}")
@@ -82,30 +79,15 @@ def report(base, ticker):
         check("WACC >= after-tax cost of debt", wacc >= kd_after_tax - 1e-9,
               f"WACC {num(wacc)} vs Kd(1-t) {num(kd_after_tax)}")
 
-    print("\n  -- growth --")
-    print(f"    stage 1             {num(s1)}%")
-    print(f"    stage 2             {num(s2)}%")
-    print(f"    terminal            {num(tg)}%")
-    if None not in (s1, s2):
-        check("stage 2 differs from stage 1", abs(s1 - s2) > 1e-9,
-              f"s1 {num(s1)}% vs s2 {num(s2)}%")
-    if None not in (s2, tg):
-        check("stage 2 >= terminal growth", s2 >= tg - 1e-9,
-              f"s2 {num(s2)} vs tg {num(tg)}")
-
-    print("\n  -- scenario cards --")
-    vals = {}
-    for name in SCENARIOS:
-        row = sc.get(name) or {}
-        vals[name] = row.get("value")
-        print(f"    {name:5s} value {num(row.get('value')):>10s}   "
-              f"wacc {num(row.get('wacc')):>6s}%  s1 {num(row.get('s1')):>6s}%  "
-              f"weight {row.get('weight')}  basis {row.get('basis')!r}")
-    print(f"    weighted        {num(sc.get('weighted')):>10s}   "
-          f"(probability-weighted, basis {sc.get('weight_basis')!r})")
-    if all(vals[n] is not None for n in SCENARIOS):
-        check("bear <= base <= bull", vals["bear"] <= vals["base"] <= vals["bull"],
-              f"{num(vals['bear'])} / {num(vals['base'])} / {num(vals['bull'])}")
+    print("\n  -- the four assumptions --")
+    print(f"    method              {model.get('method_label')!r}")
+    for lv in model.get("levers") or []:
+        print(f"    {lv['label']:18s}  {num(lv['value'])}%   low {num(lv['low_case'])}%   "
+              f"high {num(lv['high_case'])}%   from {lv['why']!r}")
+        check(f"{lv['key']} is inside its slider", lv["min"] <= lv["value"] <= lv["max"],
+              f"{num(lv['value'])} vs [{num(lv['min'])}, {num(lv['max'])}]")
+    if iv is None:
+        print(f"    not valued: {d.get('dcf_warning')}")
 
     print("\n  -- hero range --")
     print(f"    range           {num(lo)} .. {num(hi)}   width {num(d.get('iv_range_width_pct'), 1)}%")
@@ -113,10 +95,10 @@ def report(base, ticker):
     if None not in (lo, hi, iv):
         check("fair value inside hero range", lo <= iv <= hi,
               f"{num(iv)} vs [{num(lo)}, {num(hi)}]")
-    if all(vals[n] is not None for n in ("bear", "bull")) and None not in (lo, hi):
-        check("hero range ends == bear/bull scenario values",
-              abs(vals["bear"] - lo) < 0.01 and abs(vals["bull"] - hi) < 0.01,
-              f"scenarios [{num(vals['bear'])}, {num(vals['bull'])}] vs range [{num(lo)}, {num(hi)}]")
+    if None not in (lo, hi, px):
+        inside, label = lo <= px <= hi, (d.get("priced_for") or {}).get("tier")
+        check("price inside the range means Fairly Valued", inside == (label == "fair_value"),
+              f"price {num(px)}, verdict {label!r}")
 
     print("\n  -- valuation history (latest entry) --")
     vh = get(base, "/api/valuation-history", ticker=ticker)
@@ -132,15 +114,10 @@ def report(base, ticker):
             h_iv = last.get("iv")
             if h_iv is not None and iv:
                 drift = (float(h_iv) / float(iv) - 1.0) * 100.0
+                # Not a rule: the history leaves out analysts' forecasts, which nobody
+                # archived, so the two are close only when growth is steady.
                 print(f"    latest history IV {num(h_iv)} vs hero fair value {num(iv)}"
                       f"   drift {drift:+.1f}%")
-                check("history latest IV within 1% of hero fair value", abs(drift) < 1.0,
-                      f"drift {drift:+.1f}%")
-            g_used = last.get("growth_used")
-            if g_used is not None and s1 is not None:
-                check("history growth input == live stage-1 growth",
-                      abs(float(g_used) - float(s1)) < 1e-9,
-                      f"history {num(g_used)}% vs live s1 {num(s1)}%")
     return True
 
 

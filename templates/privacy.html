@@ -7,53 +7,7 @@
   <title>Privacy Policy · ValusFinancial</title>
   <link rel="canonical" href="/privacy" />
   <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}" />
-  <style>
-    .docs-page {
-      max-width: 760px;
-      margin: 0 auto;
-      padding: 32px 20px 80px;
-      color: var(--text, #e8e8e8);
-      line-height: 1.65;
-      font-size: 16px;
-    }
-    .docs-page h1 { font-size: 32px; margin: 0 0 8px; letter-spacing: -0.02em; }
-    .docs-page h2 { font-size: 22px; margin: 36px 0 12px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.08); letter-spacing: -0.01em; }
-    .docs-page p  { margin: 10px 0; color: var(--text-soft, #cfcfcf); }
-    .docs-page ul { padding-left: 22px; }
-    .docs-page li { margin: 6px 0; color: var(--text-soft, #cfcfcf); }
-    .docs-page .tagline { font-size: 14px; opacity: 0.75; margin-bottom: 8px; }
-    .docs-page a { color: #60a5fa; text-decoration: none; }
-    .docs-page a:hover { text-decoration: underline; }
-    .docs-page .back { display: inline-block; margin-bottom: 24px; padding: 6px 14px; border: 1px solid rgba(255,255,255,0.15); border-radius: 6px; }
-    .docs-page .pledge {
-      margin: 24px 0 8px;
-      padding: 14px 18px;
-      background: linear-gradient(135deg, rgba(34,197,94,0.10), rgba(94,234,212,0.06));
-      border: 1px solid rgba(94,234,212,0.30);
-      border-radius: 8px;
-      font-weight: 600;
-      letter-spacing: 0.02em;
-      color: #5eead4;
-    }
-    .docs-page .disclaimer {
-      margin-top: 36px;
-      padding: 16px;
-      background: rgba(239,68,68,0.06);
-      border: 1px solid rgba(239,68,68,0.25);
-      border-radius: 8px;
-      font-size: 13.5px;
-      color: var(--text-soft, #cfcfcf);
-    }
-    .docs-page .disclaimer strong { color: #fca5a5; }
-    .docs-page .closing {
-      margin-top: 36px;
-      padding-top: 18px;
-      border-top: 1px solid rgba(255,255,255,0.08);
-      font-size: 14px;
-      opacity: 0.85;
-      font-style: italic;
-    }
-  </style>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap" rel="stylesheet"/>
   <script defer src="/_vercel/insights/script.js"></script>
   <!-- Accessibility settings bootstrap: blocking, before first paint, so
        contrast / dyslexia font / text size do not flash or silently revert
@@ -61,7 +15,11 @@
   <script src="/static/js/settings-boot.js?v={{ asset_v }}"></script>
 </head>
 <body>
-<main class="docs-page">
+
+{% include '_page_header.html' %}
+
+<main class="container page">
+<article class="page__sheet">
 
 <a class="back" href="/">← Back to VALUS</a>
 
@@ -152,12 +110,10 @@
 
 <p class="closing">This policy was written to be read and understood, not to hide behind legal language. Your privacy is not a feature. It is a right.</p>
 
-<p style="margin-top:28px;padding-top:16px;border-top:1px solid rgba(255,255,255,0.08);font-size:13px;opacity:0.8;">
-  VALUS · Not investment advice ·
-  <a href="/terms">Terms of Service</a> ·
-  <a href="/">Back to VALUS</a>
-</p>
 
+</article>
 </main>
+
+{% include '_page_footer.html' %}
 </body>
 </html>

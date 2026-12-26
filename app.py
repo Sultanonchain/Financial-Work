@@ -7,6 +7,10 @@ try:
 except Exception:
     pass
 import yfinance as yf
+
+import agent_access
+import guide
+import valuation
 import numpy as np
 import pandas as pd
 import requests
@@ -20,7 +24,7 @@ import json as _json_top
 import contextlib
 import contextvars
 import xml.etree.ElementTree as ET
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 from urllib.parse import urlencode, urlparse
 
 # Optional .env loading for local dev
@@ -97,8 +101,7 @@ _ASSET_VERSION = _compute_asset_version()
 # where they are and become unreachable, so turning the flag on restores the
 # feature with no code change.  When off, analyze() skips the whole block and
 # the payload keeps "lynch_verdict": None, which is the shape every consumer
-# already handles -- ai_adjusted_iv falls out as None with it, since the AI
-# adjustment rides on the verdict's dcf_tweaks.
+# already handles.
 LYNCH_ENABLED = os.environ.get("LYNCH_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
 
 
@@ -498,16 +501,7 @@ def _has_full_access(user_or_dict):
     return is_valus_plus(user_or_dict) or _session_has_team_code()
 
 
-# Stock-based compensation is a real cost to shareholders (it is paid in
-# dilution rather than cash), but Yahoo's `freeCashflow` adds it back as a
-# non-cash charge.  Subtracting it materially lowers fair value for
-# software/tech names where SBC runs 10-25% of revenue.  Flip to False to
-# value on reported FCF instead.
-SUBTRACT_SBC_FROM_FCF = True
-
 RISK_FREE_RATE   = 0.043   # 10-yr US Treasury fallback (used if ^TNX fetch fails)
-EQUITY_RISK_PREM = 0.060   # FIN 415 template MRP (6.0%, matches academic standard)
-
 # Live 10-yr risk-free rate, fetched once per day from yfinance ^TNX.
 # ^TNX quotes the 10-yr yield x10 (e.g. 43.0 == 4.30%), so we divide by 100.
 # Cached in-process keyed by date (same lightweight pattern as _fx_cache);
@@ -579,9 +573,8 @@ _RISK_KEYWORDS = [
 
 # ── Transformative catalysts ────────────────────────────────────────────────
 # These are events that signal a *durable* growth shift, not a one-time IV
-# bump.  When one fires, the model lifts Stage-1 growth in addition to the
-# usual IV multiplier, a "first commercial flight" reflects 2-3 years of
-# accelerating revenue, not just a sentiment pop.
+# bump. They are shown to the reader as news. They never move the estimate:
+# valuation.py works from the accounts alone.
 #
 # Coverage by industry (curated to the events that have actually moved
 # stocks 20%+ over the past 24 months):
@@ -653,38 +646,6 @@ _POLICY_HEADWIND_KEYWORDS = [
     "sanctions added", "ofac sanctioned",
 ]
 
-# ── Industry-specific DCF guardrails ──────────────────────────────────────────
-# These prevent Gordon Growth Model blow-up for mature/capital-intensive sectors.
-# max_tg:      maximum terminal growth rate (capped at long-run GDP)
-# min_wacc:    WACC floor regardless of capital structure
-# wacc_spread: minimum (WACC − terminal growth) to avoid near-zero denominators
-# max_s1:      cap on Stage 1 growth, prevents using cyclical recovery as perpetual rate
-INDUSTRY_PARAMS = {
-    # Airlines: low long-run growth, high capital intensity, often junk-rated
-    "airlines":        {"max_tg": 0.020, "min_wacc": 0.085, "wacc_spread": 0.025, "max_s1": 0.12},
-    # Utilities: regulated, GDP-matched growth ceiling
-    "utilities":       {"max_tg": 0.022, "min_wacc": 0.075, "wacc_spread": 0.020, "max_s1": 0.08},
-    # Telecom: mature, high CapEx, GDP-pace growth
-    "telecom":         {"max_tg": 0.022, "min_wacc": 0.075, "wacc_spread": 0.020, "max_s1": 0.10},
-    # Energy (traditional): finite resources → terminal growth capped at 1.5%
-    "energy":          {"max_tg": 0.015, "min_wacc": 0.075, "wacc_spread": 0.022, "max_s1": 0.15},
-    # Materials / Mining: finite resources → terminal growth capped at 1.5%
-    "materials":       {"max_tg": 0.015, "min_wacc": 0.075, "wacc_spread": 0.022, "max_s1": 0.12},
-    # Autos: cyclical, capital-intensive
-    "auto":            {"max_tg": 0.025, "min_wacc": 0.075, "wacc_spread": 0.020, "max_s1": 0.15},
-    # Structural Transformer: traditional-sector company reinventing itself via AI/Robotics capex
-    # (e.g. Tesla, classified as Auto but investing at tech-company intensity)
-    # Higher TG ceiling, 8% floor, lifted Stage 1 cap for platform-scale growth
-    "structural_transformer": {"max_tg": 0.030, "min_wacc": 0.080, "wacc_spread": 0.018, "max_s1": 0.35},
-    # Payment Networks / Asset-Light Credit: zero-marginal-cost scaling, global duopoly moats.
-    # 3.5% TG ceiling: meaningful premium above 2.5% default (reflects cashless tailwinds)
-    # without triggering the 42× Gordon Growth explosion of a 5%-TG / 7.5%-WACC combination.
-    # 7.5% WACC floor: very low capital risk vs. traditional financial services.
-    "payment_network": {"max_tg": 0.035, "min_wacc": 0.075, "wacc_spread": 0.020, "max_s1": 0.20},
-    # Default (tech, consumer, healthcare, etc.), global sanity floor
-    "default":         {"max_tg": 0.025, "min_wacc": 0.075, "wacc_spread": 0.020, "max_s1": 0.25},
-}
-
 # Industry-standard multiples for fallback valuation when DCF is unavailable
 # Sourced from Damodaran sector averages (updated annually)
 # (forward_pe_multiple, ev_ebitda_multiple), None means that metric isn't reliable for sector
@@ -703,25 +664,6 @@ SECTOR_MULT_PARAMS = {
     "auto":               (12.0,  7.0),
     "real_estate":        (None, 18.0),   # FFO/AFFO preferred; EV/EBITDA as proxy
     "default":            (17.0, 12.0),
-}
-
-# Minimum EV/EBITDA multiple used as the Bear Case institutional floor.
-# Prevents a stress scenario from assigning impossible valuations to healthy businesses.
-INDUSTRY_BEAR_EV_FLOORS = {
-    "technology":         10.0,
-    "consumer_cyclical":   6.0,
-    "consumer_defensive":  8.0,
-    "healthcare":          8.0,
-    "industrials":         6.0,
-    "financial":           5.0,
-    "energy":              4.0,
-    "materials":           4.0,
-    "utilities":           7.0,
-    "telecom":             5.0,
-    "airlines":            4.0,
-    "auto":                4.0,
-    "real_estate":         9.0,
-    "default":             6.0,
 }
 
 # Sector/industry default betas when yfinance returns None
@@ -1031,10 +973,8 @@ def _market_epoch_label(epoch):
 # Whereas _claude_interpret_headline() runs only on ambiguous individual
 # headlines, this runs once per ticker on the assembled valuation snapshot
 # (price, IV, MOS, quality metrics, risk labels, strategic-asset profile).
-# It returns a Peter-Lynch-style verdict the UI surfaces just under the hero,
-# and (via dcf_tweaks) suggests bounded adjustments to s1 growth and WACC
-# that the caller re-runs through run_dcf_single() to produce a second
-# AI-adjusted ("VALUS") IV that renders alongside the deterministic DCF IV.
+# It returns a Peter-Lynch-style verdict the UI surfaces just under the hero.
+# It reads the valuation and never changes it.
 # Strategic-asset narrative is fed in explicitly so Haiku does NOT issue a
 # distress verdict on a CHIPS-Act semi or a defense prime just because near-
 # term FCF is weak, the sovereign backstop is part of the thesis.
@@ -1407,29 +1347,6 @@ def _claude_lynch_verdict(ticker, sector, industry, price, iv, mos,
             if not already_leads:
                 bull_points = [lead] + bull_points[:2]
 
-        # Parse + clamp the AI-suggested DCF dial moves.  Bounds are enforced
-        # here regardless of what the model returned; the caller applies them
-        # to s1/wacc inside industry guardrails and re-runs run_dcf_single().
-        dcf_tweaks_out = None
-        try:
-            raw_tweaks = parsed.get("dcf_tweaks")
-            if isinstance(raw_tweaks, dict):
-                g = float(raw_tweaks.get("growth_delta_pp") or 0.0)
-                w = float(raw_tweaks.get("wacc_delta_pp") or 0.0)
-                # Hard clamp to the prompted bounds, the model occasionally
-                # overshoots, and these dials feed the math directly.
-                g = max(-3.0, min(3.0, g))
-                w = max(-1.0, min(1.0, w))
-                r = str(raw_tweaks.get("rationale") or "")[:120]
-                if abs(g) > 0.05 or abs(w) > 0.05:
-                    dcf_tweaks_out = {
-                        "growth_delta_pp": round(g, 2),
-                        "wacc_delta_pp":   round(w, 2),
-                        "rationale":       r,
-                    }
-        except Exception:
-            dcf_tweaks_out = None
-
         result = {
             "category":           cat if cat in _VALID_CATS else None,
             "verdict":            verdict_final,
@@ -1444,7 +1361,6 @@ def _claude_lynch_verdict(ticker, sector, industry, price, iv, mos,
             "bear_points":        _coerce_str_list(parsed.get("bear_points")),
             "sovereign_backstop": sb_str,
             "regime":             regime_out,
-            "dcf_tweaks":         dcf_tweaks_out,
             "as_of_epoch":        epoch,
             "as_of_label":        _market_epoch_label(epoch),
             "model":              "claude-sonnet-5",
@@ -1539,11 +1455,6 @@ _LYNCH_SYSTEM = (
     "  is educational analysis, not investment advice.\n"
     "  `plain` is the same judgement written for someone who does not know\n"
     "  what a DCF is: no ratios, no jargon, two short sentences.\n"
-    "  For `dcf_tweaks`, a positive growth_delta_pp means catalysts in the\n"
-    "  news or tape that the DCF growth rate does not capture (an HBM ramp,\n"
-    "  the AI cycle, foundry fill).  A negative wacc_delta_pp means sovereign\n"
-    "  capital lowering the cost of equity.  Use zeros when there is no edge,\n"
-    "  do not pad, and stay inside the stated bounds.\n"
     "  Be honest.  If the numbers are weak, no backstop applies and the regime\n"
     "  is stable, say Overvalued.\n"
 )
@@ -1570,22 +1481,9 @@ _LYNCH_SCHEMA = {
         "regime": {"type": "string", "enum": [
             "stable", "momentum_runup", "squeeze_risk",
             "post_runup_pullback", "broken"]},
-        "dcf_tweaks": {"anyOf": [
-            {
-                "type": "object",
-                "properties": {
-                    "growth_delta_pp": {"type": "number"},
-                    "wacc_delta_pp":   {"type": "number"},
-                    "rationale":       {"type": "string"},
-                },
-                "required": ["growth_delta_pp", "wacc_delta_pp", "rationale"],
-                "additionalProperties": False,
-            },
-            {"type": "null"},
-        ]},
     },
     "required": ["category", "verdict", "thesis", "plain", "bull_points",
-                 "bear_points", "sovereign_backstop", "regime", "dcf_tweaks"],
+                 "bear_points", "sovereign_backstop", "regime"],
     "additionalProperties": False,
 }
 
@@ -1598,8 +1496,7 @@ def _lynch_fallback_verdict(ticker, sector, mos, strategic_info,
     is_strategic = bool(strategic_info and strategic_info.get("is_strategic"))
     regime = regime or "stable"
 
-    # Valuation band from MOS.  Cut-points match _priced_for_verdict so the
-    # card and the tier badge cannot disagree about the same stock.
+    # Valuation band from MOS.  Used only for the optional Lynch card.
     if mos is None:
         verdict = _VERDICT_NEUTRAL
     elif mos >= 40:
@@ -1675,7 +1572,6 @@ def _lynch_fallback_verdict(ticker, sector, mos, strategic_info,
         "bear_points":        bear_points[:3],
         "sovereign_backstop": sb_str,
         "regime":             regime,
-        "dcf_tweaks":         None,
         "as_of_epoch":        epoch,
         "as_of_label":        _market_epoch_label(epoch),
         "model":              "valus-fallback",
@@ -2073,171 +1969,8 @@ def get_catalyst_insights(ticker: str, info: dict, stock) -> dict:
     return result
 
 
-def _analyst_divergence_note(iv, analyst_target, price, rev_growth_pct, forward_pe):
-    """
-    Cross-reference model IV vs analyst consensus.
-    Returns a dcf_notes dict when divergence > 15% of current price, else None.
-    """
-    if not iv or not analyst_target or not price or price <= 0:
-        return None
-    at  = float(analyst_target)
-    div = (at - iv) / price * 100   # positive = analyst above model
-
-    if abs(div) < 15:
-        return None   # numbers are close enough; no note needed
-
-    if div > 15:
-        # Consensus is materially above model
-        reasons = []
-        if rev_growth_pct and rev_growth_pct > 20:
-            reasons.append(
-                f"market pricing in sustained {rev_growth_pct:.0f}% revenue growth "
-                "not yet reflected in modelled FCF base"
-            )
-        if forward_pe and forward_pe > 40:
-            reasons.append(
-                f"premium multiple ({forward_pe:.0f}x fwd P/E) embeds growth optionality "
-                "not captured by FCF discounting"
-            )
-        if not reasons:
-            reasons.append(
-                "market assigns a higher multiple to expected earnings power "
-                "than the DCF growth-rate path implies"
-            )
-        text = (
-            f"Analyst consensus (${at:.2f}) is {abs(div):.0f}% above VALUS model IV (${iv:.2f}), "
-            + "; ".join(reasons) + "."
-        )
-        return {"type": "info", "text": text}
-    else:
-        # Model is materially above consensus
-        text = (
-            f"VALUS model IV (${iv:.2f}) exceeds analyst consensus (${at:.2f}) "
-            f"by {abs(div):.0f}%, DCF is highly sensitive to growth-rate assumptions. "
-            "Verify Stage 1 growth and WACC inputs against updated guidance."
-        )
-        return {"type": "info", "text": text}
-
-
-def _detect_structural_transformer(info: dict, sector: str, industry: str,
-                                    cashflow, rev_ttm=None):
-    """
-    Detect companies undergoing structural transformation via massive AI/Robotics CapEx.
-
-    These are companies listed in 'traditional' sectors (auto, industrial, consumer)
-    that are investing at technology-company intensity.  The canonical example is Tesla:
-    classified as Consumer Cyclical / Auto Manufacturers but deploying capital into
-    AI inference, robotics (Optimus), and autonomous-vehicle infrastructure at a rate
-    that makes standard auto-sector DCF parameters badly wrong.
-
-    Criteria (ALL must be met):
-      1. Sector is auto / industrial / consumer (otherwise already priced as tech)
-      2. Industry is NOT retail / e-commerce / logistics (their CapEx is for
-         fulfilment centres & data-centre capacity, not AI moonshots)
-      3. Annual CapEx / TTM Revenue > 8%  (high capex intensity signal)
-
-    Returns:
-      (is_transformer: bool, capex_abs: float, capex_to_rev: float, addback_rate: float)
-      capex_abs, absolute CapEx in reporting currency (positive)
-      capex_to_rev, CapEx as fraction of revenue (e.g. 0.087 for Tesla)
-      addback_rate, fraction of CapEx treated as growth investment (0.50 or 0.20)
-    """
-    s   = (sector   or "").lower()
-    ind = (industry or "").lower()
-
-    # Must be in a traditionally-priced sector to qualify
-    is_traditional = (
-        any(x in ind for x in ["auto", "automobile", "vehicle", "motor"]) or
-        "industrial" in s or
-        ("consumer" in s and "tech" not in s)
-    )
-    if not is_traditional:
-        return False, 0.0, 0.0, 0.50
-
-    # For internet / broadline retail: CapEx funds fulfilment centres and commercial
-    # cloud, NOT proprietary AI moonshots → exclude from full Structural Transformer.
-    # HOWEVER, for mega-scale platform retailers (AMZN, Alibaba) a partial 20%
-    # logistics-investment normalization is still warranted.  We return the CapEx
-    # data with addback_rate=0.20 and is_transformer=False so downstream code can
-    # apply just the FCF normalisation without the full overlay.
-    _RETAIL_PARTIAL = [
-        "internet retail", "broadline retail", "e-commerce", "catalog retail",
-    ]
-    _RETAIL_FULL_EXCL = [
-        "specialty retail", "home improvement retail", "discount stores",
-        "department stores", "grocery stores", "food distribution",
-        "wholesale", "wholesale distributors", "general merchandise",
-    ]
-    is_retail_partial = any(x in ind for x in _RETAIL_PARTIAL)
-    is_retail_full_excl = any(x in ind for x in _RETAIL_FULL_EXCL)
-    if is_retail_full_excl:
-        return False, 0.0, 0.0, 0.50   # no addback at all
-    if is_retail_partial:
-        # Compute CapEx, then return partial normalization (no full transformer)
-        capex_abs = 0.0
-        try:
-            if cashflow is not None and not cashflow.empty:
-                cpx_key = next(
-                    (k for k in cashflow.index if "Capital Expenditure" in str(k)), None
-                )
-                if cpx_key:
-                    raw = safe(cashflow.loc[cpx_key, cashflow.columns[0]])
-                    if raw is not None:
-                        capex_abs = abs(float(raw))
-        except Exception:
-            pass
-        if capex_abs == 0.0:
-            _ce = safe(info.get("capitalExpenditures"))
-            if _ce:
-                capex_abs = abs(float(_ce)) * 4
-        if capex_abs > 0 and rev_ttm and rev_ttm > 0:
-            capex_to_rev = capex_abs / rev_ttm
-            # Only normalise if CapEx intensity is meaningfully high (>= 6%)
-            if capex_to_rev >= 0.06:
-                return False, capex_abs, capex_to_rev, 0.20
-        return False, 0.0, 0.0, 0.50
-
-    # Extract annual CapEx from the cashflow statement
-    capex_abs = 0.0
-    try:
-        if cashflow is not None and not cashflow.empty:
-            cpx_key = next(
-                (k for k in cashflow.index if "Capital Expenditure" in str(k)), None
-            )
-            if cpx_key:
-                raw = safe(cashflow.loc[cpx_key, cashflow.columns[0]])
-                if raw is not None:
-                    capex_abs = abs(float(raw))
-    except Exception:
-        pass
-
-    # Fallback: yfinance capitalExpenditures field (quarterly × 4 annualised)
-    if capex_abs == 0.0:
-        _ce = safe(info.get("capitalExpenditures"))
-        if _ce:
-            capex_abs = abs(float(_ce)) * 4  # quarterly → annual
-
-    if capex_abs == 0.0 or not rev_ttm or rev_ttm <= 0:
-        return False, 0.0, 0.0, 0.50
-
-    capex_to_rev = capex_abs / rev_ttm
-    if capex_to_rev < 0.08:      # < 8% of revenue → standard company, not a transformer
-        return False, 0.0, capex_to_rev, 0.50
-
-    # Addback rate: auto/industrial companies (TSLA, etc.) have highly purposeful
-    # growth CapEx → treat 50% as investment.  Consumer non-auto companies that
-    # somehow pass the above filters are more mixed → conservative 20% addback.
-    is_auto_or_industrial = (
-        any(x in ind for x in ["auto", "automobile", "vehicle", "motor"]) or
-        "industrial" in s
-    )
-    addback_rate = 0.50 if is_auto_or_industrial else 0.20
-
-    return True, capex_abs, capex_to_rev, addback_rate
-
-
 def _classify_industry(sector: str, industry: str) -> str:
-    """Map yfinance sector/industry strings to one of our INDUSTRY_PARAMS keys."""
+    """Map yfinance sector/industry strings to one of our industry groups."""
     s   = (sector   or "").lower()
     ind = (industry or "").lower()
     if any(x in ind for x in ["airline", "air freight", "airport services"]):
@@ -2351,12 +2084,6 @@ def calc_multiples_val(info, sector, industry, fx_rate, ebitda_ttm=None, moat_pr
     return None, None
 
 
-# ── Sanity envelope clamp (used by every IV-producing path) ────────────────
-# Promotes the previous one-sided post-DCF clamp into a true bounded envelope:
-# floor at 5% of price (or $0.01), ceiling at 6× price OR 2.5× analyst target,
-# whichever is higher.  Catches both the "19,000% MOS" upper-tail nonsense and
-# the "IV = 0.01 on a healthy stock" lower-tail nonsense, a single function
-# every IV-generating path goes through, eliminating bypass routes.
 def _company_facts(info):
     """
     Plain company facts for the ticker page's company panel. Straight from the
@@ -2415,245 +2142,6 @@ def _company_ceo(officers):
     return None
 
 
-def _clamp_iv(iv, price, analyst_target=None):
-    """
-    Returns clamped IV, or None if inputs are unusable.
-    Caller should rescale scenarios in lockstep using the returned ratio.
-    """
-    if iv is None or price is None or price <= 0:
-        return iv
-    floor = max(price * 0.05, 0.01)
-    ceil_base = price * 6.0
-    if analyst_target and analyst_target > 0:
-        ceil_base = max(ceil_base, analyst_target * 2.5)
-    return max(min(iv, ceil_base), floor)
-
-
-# ── Emergency IV Cascade ────────────────────────────────────────────────────
-# Last-resort valuation when every primary path (DCF, multiples, sultan-split)
-# has failed.  The cascade tries four progressively-weaker but always-defensible
-# methods; only returns None if nothing usable exists, in which case the
-# response will fall back to price itself + a "data unavailable" note.
-#
-# Methods (highest preference first):
-#   1. Analyst Target, when analyst consensus exists, use it.  Defensible
-#      because it represents real coverage opinion even if our model can't run.
-#   2. Cash-Only Distress Proxy, (cash - debt) / shares.  For deeply broken
-#      companies this is a liquidation-style anchor.
-#   3. Distressed P/B, 0.5× book value per share.  For banks and negative-
-#      equity names where book is the most stable available signal.
-#   4. P/Revenue, 1.0× sector-median EV/Revenue × TTM revenue / shares.
-#      Last resort for REITs / ADRs / BDCs where FCF and earnings both fail.
-def _emergency_iv(info, fx_rate, sector, industry, analyst_target_price=None):
-    """
-    Returns (iv, label, confidence), confidence always "low".
-    iv is clamped only at the call site via _clamp_iv (we don't know price here).
-    Returns (None, None, None) if absolutely no signal can be produced.
-    """
-    shares = safe(info.get("sharesOutstanding") or info.get("impliedSharesOutstanding"), 0) or 0
-
-    # 1) Analyst target, most defensible last-resort
-    if analyst_target_price and analyst_target_price > 0:
-        return float(analyst_target_price), "Analyst Target (last-resort)", "low"
-
-    # 2) Cash-only distress proxy, useful when book is impaired
-    cash = (safe(info.get("totalCash"), 0) or 0) * fx_rate
-    debt = (safe(info.get("totalDebt"), 0) or 0) * fx_rate
-    if shares > 0:
-        cash_only = (cash - debt) / shares
-        if cash_only > 0.01:
-            return round(cash_only, 2), "Cash-Only (distress proxy)", "low"
-
-    # 3) Distressed P/B, for banks / neg-equity names
-    book_per_share = safe(info.get("bookValue"))
-    if book_per_share and book_per_share > 0:
-        # 0.4× for banks (more conservative), 0.5× for everything else
-        s_lower = (sector or "").lower()
-        i_lower = (industry or "").lower()
-        is_bank = ("bank" in i_lower or "financial" in s_lower or "insurance" in i_lower)
-        mult = 0.4 if is_bank else 0.5
-        return round(book_per_share * mult, 2), "Distressed P/B", "low"
-
-    # 4) Price/Revenue floor, sector median EV/Revenue × TTM revenue / shares
-    revenue_ttm = safe(info.get("totalRevenue"))
-    if revenue_ttm and revenue_ttm > 0 and shares > 0:
-        rev_usd = revenue_ttm * fx_rate
-        # Crude sector EV/Revenue median table.  Conservative, these are
-        # floors, not targets.  Tech ~3x, Energy ~1x, Banks N/A.
-        s_lower = (sector or "").lower()
-        if "technology" in s_lower or "communication" in s_lower:
-            ev_rev = 3.0
-        elif "consumer" in s_lower or "retail" in s_lower:
-            ev_rev = 1.5
-        elif "healthcare" in s_lower:
-            ev_rev = 2.5
-        elif "energy" in s_lower or "utilities" in s_lower:
-            ev_rev = 1.0
-        elif "financial" in s_lower or "real estate" in s_lower:
-            ev_rev = 1.5
-        else:
-            ev_rev = 1.5
-        ev_implied = rev_usd * ev_rev
-        net_debt = debt - cash
-        eq_val   = ev_implied - net_debt
-        if eq_val > 0:
-            return round(eq_val / shares, 2), f"P/Revenue (sector ~{ev_rev:.1f}x median)", "low"
-
-    return None, None, None
-
-
-def _bear_floor_iv(info, sector, industry, fx_rate, ebitda_ttm=None):
-    """
-    Minimum share price for the bear scenario, derived from the sector's EV/EBITDA floor.
-    Prevents stress assumptions from producing impossible valuations for healthy companies.
-    Returns 0.0 when EBITDA is unavailable or the floor equity value is negative.
-    """
-    ind_class = _classify_industry(sector, industry)
-    key = ind_class if ind_class != "default" else _sector_to_mult_key(sector)
-    floor_mult = INDUSTRY_BEAR_EV_FLOORS.get(key, INDUSTRY_BEAR_EV_FLOORS["default"])
-
-    ebitda = ebitda_ttm or safe(info.get("ebitda"))
-    shares = safe(info.get("sharesOutstanding") or info.get("impliedSharesOutstanding"), 0) or 0
-    if not ebitda or ebitda <= 0 or shares <= 0:
-        return 0.0
-
-    ev_floor = ebitda * fx_rate * floor_mult
-    cash     = (safe(info.get("totalCash"), 0) or 0) * fx_rate
-    debt     = (safe(info.get("totalDebt"), 0) or 0) * fx_rate
-    net_debt = debt - cash
-    eq_floor = ev_floor - net_debt
-    return max(eq_floor / shares, 0.0)
-
-
-def _calc_dcf_confidence(info, sector, industry, fcf_series, dcf_available, valuation_method):
-    """
-    DCF Reliability Score, rates how trustworthy the model output is for this security.
-
-    Factors penalised:
-      • FCF inconsistency (negative years in recent history)
-      • Thin FCF margin (< 5%), small assumption changes swing IV wildly
-      • High financial leverage (D/E > 150%), debt amplifies model error
-      • Cyclical / commodity sectors with unpredictable cash flows
-      • Shrinking revenue base
-
-    Returns (level, label, strengths, weaknesses):
-      level: "high" | "moderate" | "low" | "not_applicable"
-    """
-    s   = (sector   or "").lower()
-    ind = (industry or "").lower()
-
-    # ── Not applicable ───────────────────────────────────────────────────────
-    if valuation_method in ("banking", "biotech"):
-        reason = ("Banks and financial companies are valued via P/B + P/E, "
-                  "DCF is structurally inappropriate (interest is operating cost)."
-                  if valuation_method == "banking"
-                  else "Biotech uses EV/Revenue + pipeline analysis, "
-                       "FCF-based DCF doesn't capture pipeline optionality.")
-        return "not_applicable", "Specialist Method", [], [reason]
-
-    if not dcf_available:
-        return "not_applicable", "DCF N/A", [],  [
-            "No positive free cash flow, DCF intrinsic value cannot be computed. "
-            "Multiples-based valuation is used instead."
-        ]
-
-    score     = 100
-    strengths = []
-    warnings  = []
-
-    # ── 1. FCF consistency ────────────────────────────────────────────────────
-    if fcf_series:
-        n_pos = sum(1 for f in fcf_series if f > 0)
-        n_tot = len(fcf_series)
-        n_neg = n_tot - n_pos
-        ratio = n_pos / n_tot
-        if ratio < 0.50:
-            score -= 35
-            warnings.append(
-                f"FCF negative in {n_neg} of last {n_tot} years, "
-                "model is extrapolating from an unstable earnings base"
-            )
-        elif ratio < 0.80:
-            score -= 15
-            warnings.append(
-                f"FCF inconsistent ({n_neg} negative year{'s' if n_neg > 1 else ''} "
-                f"in last {n_tot}), projections carry elevated uncertainty"
-            )
-        else:
-            strengths.append(f"FCF positive in {n_pos}/{n_tot} years, consistent cash generation")
-
-    # ── 2. FCF margin (thin = high IV sensitivity) ────────────────────────────
-    rev_v = safe(info.get("totalRevenue"))
-    fcf_v = safe(info.get("freeCashflow"))
-    if rev_v and fcf_v and rev_v > 0:
-        fcf_pct = fcf_v / rev_v * 100
-        if fcf_pct < 3:
-            score -= 25
-            warnings.append(
-                f"Thin FCF margin ({fcf_pct:.1f}%), a 1pp change in cost assumptions "
-                "can move IV by 20%+ ; treat output as a range, not a point estimate"
-            )
-        elif fcf_pct < 8:
-            score -= 10
-            warnings.append(
-                f"Moderate FCF margin ({fcf_pct:.1f}%), cost structure adds model sensitivity"
-            )
-        else:
-            strengths.append(f"Strong FCF margin ({fcf_pct:.1f}%)")
-
-    # ── 3. Leverage (D/E amplifies error) ─────────────────────────────────────
-    de = safe(info.get("debtToEquity"))
-    if de is not None:
-        if de > 250:
-            score -= 20
-            warnings.append(
-                f"High leverage ({de/100:.1f}× D/E), large interest obligations "
-                "make FCF projections fragile; EV/EBITDA is often more reliable here"
-            )
-        elif de > 130:
-            score -= 8
-            warnings.append(f"Above-average leverage ({de/100:.1f}× D/E), monitor debt service")
-        else:
-            strengths.append(f"Conservative balance sheet ({de/100:.1f}× D/E)")
-
-    # ── 4. Cyclicality penalty ─────────────────────────────────────────────────
-    if any(x in ind for x in ["airline", "air freight", "airport"]):
-        score -= 22
-        warnings.append(
-            "Airlines: boom/bust FCF cycle makes any 10-year projection speculative; "
-            "EV/EBITDA through-the-cycle is the standard institutional approach"
-        )
-    elif any(x in ind for x in ["auto", "automobile", "vehicle"]):
-        score -= 14
-        warnings.append(
-            "Autos: cyclical demand + high CapEx intensity, "
-            "DCF terminal value is highly sensitive to assumed peak-cycle margins"
-        )
-    elif any(x in s + ind for x in ["oil", "gas", "coal", "metal", "mining"]):
-        score -= 12
-        warnings.append(
-            "Commodities: FCF is correlated with spot prices, "
-            "terminal value embeds commodity-price risk not visible in the model"
-        )
-
-    # ── 5. Shrinking revenue ───────────────────────────────────────────────────
-    rev_g = safe(info.get("revenueGrowth"))
-    if rev_g is not None and rev_g < -0.05:
-        score -= 15
-        warnings.append(
-            f"Revenue declining {rev_g*100:.1f}% YoY, "
-            "growth assumptions may be overstated relative to recent trajectory"
-        )
-
-    # ── Determine level ────────────────────────────────────────────────────────
-    if score >= 75:
-        return "high",     "High Confidence",     strengths, warnings
-    elif score >= 48:
-        return "moderate", "Moderate Confidence", strengths, warnings
-    else:
-        return "low",      "Low Confidence",      strengths, warnings
-
-
 def _detect_moat(net_margin, revenue_growth, earnings_growth, fcf_margin, roe,
                   rev_ttm_bn=None):
     """
@@ -2693,160 +2181,6 @@ def _detect_moat(net_margin, revenue_growth, earnings_growth, fcf_margin, roe,
             f"${rev_b:.0f}B revenue scale", f"Revenue growth {rg:.1f}%",
             f"FCF margin {fm:.1f}%"]
     return False, None, []
-
-
-def _get_valuation_method(sector: str, industry: str) -> str:
-    """
-    Route each company to its most appropriate primary valuation methodology.
-    Returns: 'dcf' | 'dcf_energy' | 'biotech' | 'banking'
-    """
-    s   = (sector   or "").lower()
-    ind = (industry or "").lower()
-
-    # Biotech / early-stage pharma, negative FCF, pipeline drives value
-    if "biotech" in ind or "biotechnology" in ind:
-        return "biotech"
-    if "biopharmaceutical" in ind or ("pharmaceutical" in ind and "specialty" in ind):
-        return "biotech"
-
-    # Asset-light payment networks, network-effect moats; DCF is correct here.
-    # Must be checked BEFORE the broad "financial" catch-all below, because yfinance
-    # puts Visa/Mastercard/AXP in "Financial Services / Credit Services" or
-    # "Financial Services / Payment Networks", sectors that would otherwise fall into banking.
-    _PAYMENT_INDUSTRIES = ["credit service", "payment network", "payment processing"]
-    if any(x in ind for x in _PAYMENT_INDUSTRIES):
-        return "dcf"
-
-    # High-growth fintech / brokerage / capital markets, these companies earn from
-    # transaction fees, AUM growth, and product expansion, NOT net interest margin.
-    # P/B banking model systematically undervalues them; route to DCF instead.
-    # Examples: Robinhood (HOOD), SoFi (SOFI), Coinbase (COIN), Affirm (AFRM),
-    #           Upstart (UPST), Nu Holdings (NU), Block (SQ).
-    _FINTECH_GROWTH_INDUSTRIES = [
-        "capital markets", "securities brokerage", "investment brokerage",
-        "consumer lending", "online lending", "fintech",
-        "financial exchanges", "crypto exchange",
-        "asset management",  # growth-stage asset managers
-    ]
-    if any(x in ind for x in _FINTECH_GROWTH_INDUSTRIES):
-        return "dcf"
-
-    # Banking / Financial services, interest is operating cost; DCF structurally wrong
-    if any(x in s for x in ["financial", "bank"]):
-        return "banking"
-    if any(x in ind for x in ["bank", "insurance",
-                               "investment bank", "thrift", "mortgage", "diversified financials"]):
-        return "banking"
-
-    # Energy / Mining / Commodities, finite reserves cap terminal growth at 1.5%
-    if ("energy" in s and "renewable" not in ind) or "mining" in ind or "metals" in ind:
-        return "dcf_energy"
-
-    return "dcf"
-
-
-def calc_banking_val(info, fx_rate):
-    """
-    P/B + P/E blend for banks and financial companies.
-    Applies a 20% efficiency premium to both multiples when ROE > 15%.
-    Returns (value_per_share, method_label) or (None, None).
-    """
-    bvps    = safe(info.get("bookValue"))       # book value per share
-    fwd_eps = safe(info.get("forwardEps"))
-    roe     = (safe(info.get("returnOnEquity")) or 0) * 100   # convert to %
-
-    pb_mult = 1.30
-    pe_mult = 11.0
-    roe_tag = ""
-    if roe > 15:
-        pb_mult  = round(pb_mult * 1.20, 3)
-        pe_mult  = round(pe_mult * 1.20, 1)
-        roe_tag  = f" + ROE {roe:.1f}% efficiency premium"
-
-    val_pb = round(bvps    * pb_mult, 2) if bvps    and bvps    > 0 else None
-    val_pe = round(fwd_eps * pe_mult, 2) if fwd_eps and fwd_eps > 0 else None
-
-    if val_pb and val_pe:
-        val    = round((val_pb + val_pe) / 2, 2)
-        method = f"P/B ({pb_mult:.2f}x) + P/E ({pe_mult:.1f}x) blend{roe_tag}"
-    elif val_pb:
-        val, method = val_pb, f"P/B ({pb_mult:.2f}x){roe_tag}"
-    elif val_pe:
-        val, method = val_pe, f"P/E ({pe_mult:.1f}x){roe_tag}"
-    else:
-        return None, None
-
-    return max(val, 0.0), method
-
-
-def calc_biotech_val(info, fx_rate, rev_ttm=None, analyst_target=None):
-    """
-    EV/Revenue-based valuation for biotech / early-stage pharma.
-    Multiple range: 10x, 15x (12x median). R&D > 30% of revenue adds +10% pipeline premium.
-    Blends 50/50 with analyst consensus price target when available.
-    Returns (value_per_share, method_label) or (None, None).
-    """
-    shares = safe(info.get("sharesOutstanding") or info.get("impliedSharesOutstanding"), 0) or 0
-    if shares <= 0:
-        return None, None
-
-    rev = rev_ttm or safe(info.get("totalRevenue"))
-    if not rev or rev <= 0:
-        # Pre-revenue: analyst target is the only anchor
-        if analyst_target and analyst_target > 0:
-            return round(float(analyst_target), 2), "Analyst Target (pre-revenue biotech)"
-        return None, None
-
-    ev_rev_mult = 12.0
-    ev_implied  = rev * fx_rate * ev_rev_mult
-    cash     = (safe(info.get("totalCash"), 0) or 0) * fx_rate
-    debt     = (safe(info.get("totalDebt"), 0) or 0) * fx_rate
-    net_debt = debt - cash
-    eq_val   = ev_implied - net_debt
-    if eq_val <= 0:
-        if analyst_target and analyst_target > 0:
-            return round(float(analyst_target), 2), "Analyst Target (negative equity biotech)"
-        return None, None
-
-    val_ev_rev = eq_val / shares
-
-    # Pipeline premium: 10% uplift when R&D > 30% of revenue (active clinical spend)
-    rnd = safe(info.get("researchDevelopment")) or 0
-    has_pipeline = (rev > 0 and rnd / rev > 0.30)
-    if has_pipeline:
-        val_ev_rev *= 1.10
-    pp_tag = " + Pipeline Premium" if has_pipeline else ""
-
-    # 50/50 blend with analyst consensus when available
-    if analyst_target and analyst_target > 0:
-        val_final = 0.50 * val_ev_rev + 0.50 * float(analyst_target)
-        method = f"EV/Revenue ({ev_rev_mult:.0f}x){pp_tag} 50% + Analyst Target 50%"
-    else:
-        val_final = val_ev_rev
-        method = f"EV/Revenue ({ev_rev_mult:.0f}x){pp_tag}"
-
-    return round(max(val_final, 0), 2), method
-
-
-def _analyst_alignment_check(iv, analyst_target, price):
-    """
-    Sultan Split: unconditionally blend 90% VALUS model IV + 10% analyst
-    consensus target whenever an analyst target is available.
-
-    Rationale: The model captures long-run intrinsic value; the analyst
-    consensus only acts as a gentle anchor.  The 90/10 split gives the
-    fundamental model primacy while still cross-referencing the Street view.
-
-    Returns (adjusted_iv, was_adjusted: bool, pre_blend_iv).
-    """
-    if not iv or not analyst_target or not price or price <= 0:
-        return iv, False, iv
-    at = float(analyst_target)
-    if at <= 0:
-        return iv, False, iv
-    # Unconditional Sultan Split: 90% model + 10% analyst (always fires)
-    blended = round(max(0.90 * iv + 0.10 * at, 0.0), 2)
-    return blended, True, round(iv, 2)
 
 
 def get_quarterly_balance_data(stock, info, fx_rate):
@@ -3341,100 +2675,6 @@ def _sanity_check_vs_analyst(intrinsic_value, analyst_target, price):
     }
 
 
-def _sector_wacc_band(sector: str, industry: str):
-    """Industry-standard WACC band for the given sector, surfaced so the
-    user can sanity-check whether VALUS's computed WACC is in line with
-    how real analysts discount this kind of business.
-
-    Bands are textbook ranges (Damodaran's database, rounded to whole pp).
-    """
-    s = (sector or "").lower()
-    ind = (industry or "").lower()
-    if "biotech" in ind or "biotechnology" in ind:
-        return {"sector_label": "Biotech", "low_pct": 12.0, "high_pct": 15.0,
-                "rationale": "High pipeline risk + binary clinical outcomes → 12-15%."}
-    if "utilit" in s or "utilit" in ind:
-        return {"sector_label": "Utilities", "low_pct": 5.0, "high_pct": 7.0,
-                "rationale": "Rate-base regulated cash flows + low equity beta → 5-7%."}
-    if "real estate" in s or "reit" in ind:
-        return {"sector_label": "Real Estate / REIT", "low_pct": 6.0, "high_pct": 8.0,
-                "rationale": "Asset-backed rental cash flows → 6-8%."}
-    if "bank" in ind or "insurance" in ind:
-        return {"sector_label": "Financials (banks)", "low_pct": 8.0, "high_pct": 11.0,
-                "rationale": "Cost of equity ≈ Tier-1 hurdle + regulatory capital → 8-11%."}
-    if "energy" in s and "renewable" not in ind:
-        return {"sector_label": "Energy / Oil & Gas", "low_pct": 9.0, "high_pct": 12.0,
-                "rationale": "Commodity cycle + reserves depletion → 9-12%."}
-    if "consumer staples" in s or "consumer defensive" in s:
-        return {"sector_label": "Consumer Staples", "low_pct": 6.0, "high_pct": 8.0,
-                "rationale": "Recession-resistant brands + low beta → 6-8%."}
-    if ("communication" in s or "media" in ind) and ("internet content" in ind or "interactive" in ind):
-        return {"sector_label": "Internet / Media", "low_pct": 9.0, "high_pct": 12.0,
-                "rationale": "Platform monetization + ad-cycle exposure → 9-12%."}
-    if "technology" in s or "software" in ind or "semiconductor" in ind:
-        return {"sector_label": "Technology / Software", "low_pct": 8.0, "high_pct": 12.0,
-                "rationale": "Higher growth + cyclical demand → 8-12%."}
-    if "industrial" in s or "aerospace" in ind or "defense" in ind:
-        return {"sector_label": "Industrials", "low_pct": 8.0, "high_pct": 10.0,
-                "rationale": "Cyclical demand + multi-year backlogs → 8-10%."}
-    if "healthcare" in s and "biotech" not in ind:
-        return {"sector_label": "Healthcare (ex-biotech)", "low_pct": 7.0, "high_pct": 10.0,
-                "rationale": "Stable demand + regulatory exposure → 7-10%."}
-    # Default fall-back band.
-    return {"sector_label": "Broad market", "low_pct": 8.0, "high_pct": 10.0,
-            "rationale": "Equity-market median WACC band → 8-10%."}
-
-
-def _reverse_dcf_realism(implied_growth_pct, sector_ceiling_pct,
-                         analyst_growth_pct=None, sector_label=None):
-    """Verdict on whether the market-implied Stage-1 growth rate is realistic.
-
-    Tiers (vs sector ceiling):
-      below, market expects sub-ceiling growth (often: undervalued / pessimism)
-      in-line, within 0-20% of the ceiling (priced for sector-typical)
-      stretched, 20-40% above ceiling (aggressive)
-      unrealistic, >40% above ceiling, or > 25% absolute (almost always a miss)
-    """
-    if implied_growth_pct is None or sector_ceiling_pct is None:
-        return None
-    ig = float(implied_growth_pct)
-    sc = float(sector_ceiling_pct)
-    sec_lbl = sector_label or "the sector"
-
-    if ig <= 0:
-        tier, label = "below", "Market expects decline"
-        narrative = (f"Market pricing implies negative growth of {ig:.1f}%/yr, "
-                     "the price is consistent with a contracting business.")
-    elif ig <= sc * 0.6:
-        tier, label = "below", "Market expects below-trend growth"
-        narrative = (f"Market implies {ig:.1f}%/yr vs sector ceiling {sc:.0f}%/yr, "
-                     f"meaningfully below {sec_lbl} norms.")
-    elif ig <= sc * 1.2:
-        tier, label = "in-line", "Market expects sector-typical growth"
-        narrative = (f"Market implies {ig:.1f}%/yr vs sector ceiling {sc:.0f}%/yr, "
-                     f"squarely in {sec_lbl} norms.")
-    elif ig <= sc * 1.4 or ig <= 25:
-        tier, label = "stretched", "Market expects above-trend growth"
-        narrative = (f"Market implies {ig:.1f}%/yr vs sector ceiling {sc:.0f}%/yr, "
-                     "aggressive but not impossible for a clear category leader.")
-    else:
-        tier, label = "unrealistic", "Market pricing assumes outlier growth"
-        narrative = (f"Market implies {ig:.1f}%/yr vs sector ceiling {sc:.0f}%/yr, "
-                     "few companies sustain growth this far above their sector "
-                     "ceiling for a full decade.")
-
-    out = {
-        "tier":              tier,
-        "label":             label,
-        "implied_pct":       round(ig, 1),
-        "sector_ceiling":    round(sc, 1),
-        "narrative":         narrative,
-    }
-    if analyst_growth_pct is not None:
-        out["analyst_pct"] = round(float(analyst_growth_pct), 1)
-    return out
-
-
 def _buffett_checklist(info, quality_metrics, base_fcf, rev_ttm):
     """Five-criterion Buffett-style checklist with per-criterion pass/fail.
 
@@ -3651,92 +2891,14 @@ def _net_insider_sentiment(items):
 
 
 # Single source of truth for the six verdict-tier display names.
-# _priced_for_verdict emits these, and _what_would_flip_verdict names the
-# neighbouring tiers with them.  Deriving a label from the tier key instead
-# (e.g. "deep_discount".title()) resurrects the pre-rename wording, which is
-# what the flip card used to show, so both sites read from this map.
 _TIER_LABELS = {
     "deep_discount": "Deeply Undervalued",
     "discount":      "Undervalued",
     "fair_value":    "Fairly Valued",
     "growth":        "Modestly Overvalued",
     "excellence":    "Overvalued",
-    "miracle":       "Speculative",
+    "miracle":       "Deeply Overvalued",
 }
-
-
-def _what_would_flip_verdict(intrinsic_value, price, margin_of_safety,
-                             priced_for_tier):
-    """Concrete answer to "what price or growth would change the rating?"
-
-    We surface the two thresholds users actually care about:
-      * the price at which margin of safety crosses into the next tier
-      * the price at which the current verdict flips entirely
-
-    Tier MOS bands (mirror _build_verdict_summary):
-      deep_discount  >= +40
-      discount       >= +15
-      fair_value     -10 .. +15
-      growth         -25 .. -10
-      excellence     -50 .. -25
-      miracle        <= -50
-    """
-    if not intrinsic_value or not price or margin_of_safety is None:
-        return None
-    iv  = float(intrinsic_value)
-    px  = float(price)
-    mos = float(margin_of_safety)
-
-    # Bands in (lower_mos_excl, upper_mos_incl, tier) order, ascending MoS.
-    bands = [
-        (-9999, -50, "miracle"),
-        (-50,   -25, "excellence"),
-        (-25,   -10, "growth"),
-        (-10,   +15, "fair_value"),
-        (+15,   +40, "discount"),
-        (+40, +9999, "deep_discount"),
-    ]
-    # Locate the band for the next-better and next-worse tier.
-    def mos_to_price(mos_pct):
-        # mos = (iv - p) / p * 100  →  p = iv / (1 + mos/100)
-        return iv / (1.0 + mos_pct / 100.0)
-
-    # Find current band index.
-    cur_idx = None
-    for i, (lo, hi, t) in enumerate(bands):
-        if lo < mos <= hi:
-            cur_idx = i
-            break
-    if cur_idx is None:
-        return None
-    nicer = bands[cur_idx + 1] if cur_idx + 1 < len(bands) else None
-    worse = bands[cur_idx - 1] if cur_idx - 1 >= 0           else None
-
-    rows = []
-    if nicer:
-        target_mos = nicer[0] + 0.1  # just inside the better tier
-        rows.append({
-            "key":     "better",
-            "label":   f"To upgrade to {_TIER_LABELS.get(nicer[2], nicer[2])}",
-            "needs":   f"Price falls to ${mos_to_price(target_mos):.2f}",
-            "delta_pct": round((mos_to_price(target_mos) / px - 1.0) * 100, 1),
-        })
-    if worse:
-        target_mos = worse[1] - 0.1
-        rows.append({
-            "key":     "worse",
-            "label":   f"To downgrade to {_TIER_LABELS.get(worse[2], worse[2])}",
-            "needs":   f"Price rises to ${mos_to_price(target_mos):.2f}",
-            "delta_pct": round((mos_to_price(target_mos) / px - 1.0) * 100, 1),
-        })
-    # Always show the symmetric breakeven (MOS = 0 ↔ price = IV)
-    rows.append({
-        "key":       "breakeven",
-        "label":     "To reach exact fair value",
-        "needs":     f"Price moves to ${iv:.2f}",
-        "delta_pct": round((iv / px - 1.0) * 100, 1),
-    })
-    return {"rows": rows, "current_tier": priced_for_tier or None}
 
 
 def clean(v):
@@ -3770,95 +2932,6 @@ def calc_tax_rate(info, income_stmt):
     except Exception:
         pass
     return 0.21
-
-
-# ── WACC ───────────────────────────────────────────────────────────────────────
-
-def calc_wacc(info, income_stmt, tax_rate=0.21, fx_rate=1.0):
-    # Use reported beta; fall back to industry default when yfinance returns None
-    beta_raw = safe(info.get("beta"))
-    if beta_raw is None or np.isnan(beta_raw):
-        beta_raw = _default_beta(info.get("sector",""), info.get("industry",""))
-    beta = float(min(max(beta_raw, 0.3), 3.0))
-    coe  = get_risk_free_rate() + beta * EQUITY_RISK_PREM
-
-    # Cost of debt: interest expense / total debt (both in reporting ccy, ratio is neutral)
-    cod = 0.05
-    try:
-        iexp = None
-        if income_stmt is not None and not income_stmt.empty:
-            for lbl in ["Interest Expense Non Operating", "Interest Expense"]:
-                if lbl in income_stmt.index:
-                    v = safe(income_stmt.loc[lbl].iloc[0])
-                    if v is not None:
-                        iexp = abs(v); break
-        debt_rep = safe(info.get("totalDebt"), 0) or 0
-        if iexp and debt_rep > 0:
-            c = iexp / debt_rep
-            if 0.01 < c < 0.25:
-                cod = c
-    except Exception:
-        pass
-
-    mcap = safe(info.get("marketCap"), 0) or 0
-    debt = (safe(info.get("totalDebt"), 0) or 0) * fx_rate
-    tc   = mcap + debt
-
-    if tc > 0:
-        we_raw = mcap / tc
-        wd_raw = debt / tc
-        # Cap debt weight at 75%: prevents distressed-leverage from pulling WACC
-        # below the point where the Gordon Growth Model becomes meaningless.
-        wd = min(wd_raw, 0.75)
-        we = 1.0 - wd
-    else:
-        we, wd = 0.85, 0.15
-
-    wacc = we * coe + wd * cod * (1 - tax_rate)
-    if not wacc or np.isnan(wacc):
-        wacc = coe
-    return {
-        "wacc": min(max(wacc, 0.05), 0.20),
-        "coe": coe, "cod": cod,
-        "tax": tax_rate, "beta": beta,
-        "we": we, "wd": wd,
-    }
-
-
-# ── Expectation Gap Engine ─────────────────────────────────────────────────────
-# Answers "where is the market wrong?" by reverse-engineering the growth rate
-# the current stock price is implicitly pricing in, then comparing it to the
-# model's forecast.  The gap between those two numbers is the signal.
-
-def solve_implied_growth(price, base_fcf, s2_ratio, tg, wacc, yrs,
-                          info, fx_rate, net_debt_override=None,
-                          low=0.0, high=1.5, tol=5e-5):
-    """
-    Reverse DCF: binary-search for the Stage-1 growth rate `g` such that
-    run_dcf_single(g, ...) produces an intrinsic value ≈ current price.
-    Returns (implied_g, converged: bool).
-    """
-    if not price or not base_fcf or base_fcf <= 0:
-        return None, False
-    try:
-        for _ in range(80):
-            mid = (low + high) / 2
-            s2  = max(mid * s2_ratio, tg + 0.005, 0.02)
-            iv, *_ = run_dcf_single(
-                base_fcf, mid, s2, tg, wacc, yrs, info, fx_rate,
-                net_debt_override=net_debt_override)
-            if iv is None:
-                return None, False
-            diff = iv - price
-            if abs(diff) < tol * price:
-                return mid, True
-            if diff < 0:
-                low = mid
-            else:
-                high = mid
-        return (low + high) / 2, False
-    except Exception:
-        return None, False
 
 
 # ── Mag 7 Tag ───────────────────────────────────────────────────────────────
@@ -3983,23 +3056,6 @@ def _strategic_classifier(ticker):
     }
 
 
-# ── Strategic IV Floor ─────────────────────────────────────────────────────
-# Solves Prof Shelton's "Intel-$24" problem: pure DCF can spit out a number
-# that looks unfairly low for strategically-anchored names because DCF
-# doesn't price the U.S. government's structural backstop.  When the tier
-# has a `survival_floor` flag, we compute three flooring methods and take
-# the maximum:
-#
-#   1. Subsidy-adjusted DCF: DCF + (subsidy_pv / shares).  For tickers with
-#      named, citable government capital (CHIPS Act grants, DPA Title III
-#      contracts), we add the announced dollar amount.
-#   2. Book-value floor: tangible_book × tier_multiplier.  Reflects fact
-#      that strategically-anchored assets won't trade at distressed book.
-#   3. Peer EV/Revenue floor: peer median × revenue, equity-converted.
-#
-# We surface every component in the payload so the override is transparent
-# (the UI shows: DCF model: $X · Strategic floor: $Y · Used: $Z).
-
 # ── VALUS A-F grade (Phase 5) ───────────────────────────────────────────
 # Derives a simple letter grade from the margin-of-safety (% gap between
 # VALUS fair value and current price).  Surfaces alongside the existing
@@ -4067,92 +3123,6 @@ def compute_valus_grade(margin_of_safety_pct):
 
 # ── "Priced For" Verdict ────────────────────────────────────────────────────
 
-def _priced_for_verdict(implied_g, sector_ceiling, price, iv, margin_of_safety=None):
-    """
-    Tier the stock by margin of safety (IV vs price), primary driver, with
-    a sector-ceiling override that bumps anything beyond ceiling × 1.2 into
-    the Miracle tier regardless of MOS.
-
-    This matches what the top card shows: positive MOS → undervalued tiers,
-    negative MOS → overvalued tiers.  Eliminates the inconsistency where
-    an OVERVALUED stock could be tagged "Undervalued".
-
-    Returns dict: {tier, label, color, narrative}
-    """
-    if iv is None or price is None or price <= 0:
-        return None
-
-    # Compute MOS if not provided
-    if margin_of_safety is None:
-        margin_of_safety = (iv - price) / price * 100
-
-    mos = margin_of_safety   # +ve = undervalued; -ve = overvalued
-
-    # Sector ceiling override, only fires when DCF ALSO says overvalued.
-    # When MOS is positive (model says undervalued) but implied growth happens
-    # to exceed the ceiling, we trust MOS, the implied-growth math can be
-    # noisy on highly-leveraged or low-FCF stocks (e.g. Ford).
-    if (mos < -10 and implied_g is not None and sector_ceiling
-            and implied_g > sector_ceiling * 1.20):
-        return {"tier": "miracle", "label": _TIER_LABELS["miracle"], "color": "red",
-                "narrative": (f"Market implies {implied_g*100:.1f}% growth, exceeds sector "
-                              f"ceiling × 1.2; speculative.")}
-
-    # Hard speculative override, independent of MOS sign.  When implied
-    # growth blows past ceiling × 1.5, the model is fragile regardless of
-    # which direction MOS leans; surface it so investors don't see a
-    # "Undervalued" tag on a moonshot.
-    if (implied_g is not None and sector_ceiling
-            and implied_g > sector_ceiling * 1.50):
-        return {"tier": "miracle", "label": _TIER_LABELS["miracle"], "color": "red",
-                "narrative": (f"Market implies {implied_g*100:.1f}% growth, far above sector "
-                              f"ceiling; treat output as low-confidence.")}
-
-    if mos >= 40:
-        return {"tier": "deep_discount", "label": _TIER_LABELS["deep_discount"], "color": "green",
-                "narrative": f"Trading {mos:.0f}% below VALUS fair value, market overly pessimistic."}
-    if mos >= 15:
-        return {"tier": "discount", "label": _TIER_LABELS["discount"], "color": "green",
-                "narrative": f"Trading {mos:.0f}% below VALUS fair value, undervalued."}
-    if mos >= -10:
-        return {"tier": "fair_value", "label": _TIER_LABELS["fair_value"], "color": "blue",
-                "narrative": "VALUS and market are aligned, fair value zone."}
-    if mos >= -25:
-        return {"tier": "growth", "label": _TIER_LABELS["growth"], "color": "amber",
-                "narrative": (f"Market paying a growth premium, VALUS sees stock as "
-                              f"overvalued by {abs(mos):.0f}%.")}
-    if mos >= -50:
-        return {"tier": "excellence", "label": _TIER_LABELS["excellence"], "color": "amber",
-                "narrative": (f"Market expecting flawless execution, VALUS sees stock as "
-                              f"overvalued by {abs(mos):.0f}%.")}
-    return {"tier": "miracle", "label": _TIER_LABELS["miracle"], "color": "red",
-            "narrative": (f"Market pricing in extraordinary outcomes, VALUS sees stock as "
-                          f"overvalued by {abs(mos):.0f}%.")}
-
-
-def _sector_growth_ceiling(sector, industry, is_structural_transformer=False, moat_detected=False):
-    """Same ladder as _reality_reconciliation, exposed for the verdict layer."""
-    s_lower   = (sector   or "").lower()
-    ind_lower = (industry or "").lower()
-    if is_structural_transformer:
-        return 0.50, "Structural Transformer"
-    if moat_detected and ("technology" in s_lower or "communication" in s_lower):
-        return 0.45, "Moat-Tech"
-    if "technology" in s_lower or "communication" in s_lower:
-        return 0.40, "Tech / Comms"
-    if any(x in ind_lower for x in [
-            "capital markets", "securities brokerage", "consumer lending",
-            "online lending", "fintech", "financial exchanges"]):
-        return 0.40, "Growth Fintech"
-    if "healthcare" in s_lower or "biotech" in ind_lower:
-        return 0.35, "Healthcare"
-    if "financial" in s_lower or "bank" in ind_lower or "insurance" in ind_lower:
-        return 0.20, "Banking / Insurance"
-    if "energy" in s_lower or "materials" in s_lower or "mining" in ind_lower:
-        return 0.15, "Energy / Materials"
-    return 0.25, "Default"
-
-
 # ── Debt + Momentum Classifier ──────────────────────────────────────────────
 
 def _debt_momentum_classifier(info, balance_sheet, fcf_series, price_history):
@@ -4164,8 +3134,8 @@ def _debt_momentum_classifier(info, balance_sheet, fcf_series, price_history):
       - "Healthy Leverage":     debt low or improving with stable cash flow
       - "Stable":               low leverage, no special handling needed
 
-    Returns dict: {classification, label, color, narrative, premium_pct, flags}
-    premium_pct is an IV-uplift factor: e.g. 0.10 = +10% IV (only for Deleveraging).
+    Returns dict: {classification, label, color, narrative, flags}
+    Context only: nothing here changes the estimate.
     """
     total_debt = safe(info.get("totalDebt"), 0) or 0
     total_cash = safe(info.get("totalCash"), 0) or 0
@@ -4204,7 +3174,9 @@ def _debt_momentum_classifier(info, balance_sheet, fcf_series, price_history):
     try:
         if price_history and len(price_history) >= 30:
             recent = price_history[-1].get("close") if isinstance(price_history[-1], dict) else None
-            old    = price_history[0].get("close")  if isinstance(price_history[0], dict)  else None
+            # The history goes back further than a year, so find the year's start.
+            _start = (date.today() - timedelta(days=365)).isoformat()
+            old = next((p.get("close") for p in price_history if str(p.get("date", "")) >= _start), None)
             if recent and old and old > 0:
                 price_1yr_pct = (recent - old) / old
     except Exception:
@@ -4218,10 +3190,9 @@ def _debt_momentum_classifier(info, balance_sheet, fcf_series, price_history):
     if not is_leveraged and (debt_to_ebitda is None or debt_to_ebitda < 2.0):
         return {
             "classification": "stable",
-            "label": "Stable Capital Structure",
+            "label": "Little debt",
             "color": "neutral",
-            "narrative": "Low-leverage profile, no debt-momentum signal.",
-            "premium_pct": 0.0,
+            "narrative": "Its debt is small next to its yearly profit.",
             "flags": [],
             "debt_to_ebitda": round(debt_to_ebitda, 2) if debt_to_ebitda is not None else None,
             "interest_coverage": round(interest_cov, 2) if interest_cov is not None else None,
@@ -4232,12 +3203,12 @@ def _debt_momentum_classifier(info, balance_sheet, fcf_series, price_history):
     if is_leveraged and fcf_positive_recent and (interest_cov is None or interest_cov > 4.0):
         return {
             "classification": "healthy_leverage",
-            "label": "Healthy Leverage",
+            "label": "A lot of debt, well covered",
             "color": "blue",
-            "narrative": (f"Debt/EBITDA {debt_to_ebitda:.1f}×, high but covered by strong cash flow "
-                          f"(coverage {interest_cov:.1f}×)." if interest_cov else
-                          f"Debt/EBITDA {debt_to_ebitda:.1f}×, supported by positive FCF."),
-            "premium_pct": 0.0,
+            "narrative": (f"Debt is {debt_to_ebitda:.1f} times yearly profit before interest, tax and "
+                          "depreciation. That is high, but "
+                          + (f"it earns {interest_cov:.1f} times its interest bill." if interest_cov
+                             else "it makes more cash than it spends.")),
             "flags": [],
             "debt_to_ebitda": round(debt_to_ebitda, 2),
             "interest_coverage": round(interest_cov, 2) if interest_cov is not None else None,
@@ -4249,21 +3220,16 @@ def _debt_momentum_classifier(info, balance_sheet, fcf_series, price_history):
             and debt_trend is not None and debt_trend < -0.05
             and fcf_positive_recent
             and (interest_cov is None or interest_cov > 2.0)):
-        # Deleveraging velocity → premium between 5% and 15%
-        velocity = min(abs(debt_trend), 0.30)              # cap at 30% YoY paydown
-        premium_pct = round(0.05 + (velocity / 0.30) * 0.10, 3)   # 5-15% IV uplift
         flags.append(f"Debt down {abs(debt_trend)*100:.1f}% YoY, equity rerating opportunity")
         if interest_cov: flags.append(f"Interest coverage improving: {interest_cov:.1f}×")
         return {
             "classification": "deleveraging",
-            "label": "Deleveraging Story",
+            "label": "Paying down its debt",
             "color": "green",
             "narrative": (
-                f"Debt/EBITDA {debt_to_ebitda:.1f}× and falling, paying down debt while "
-                f"FCF is positive.  Equity becomes safer (and more valuable) as leverage "
-                f"normalises.  Applying +{premium_pct*100:.1f}% rerating premium."
+                f"Debt is {debt_to_ebitda:.1f} times yearly profit before interest, tax and "
+                "depreciation, and falling, while it makes more cash than it spends."
             ),
-            "premium_pct": premium_pct,
             "flags": flags,
             "debt_to_ebitda": round(debt_to_ebitda, 2),
             "interest_coverage": round(interest_cov, 2) if interest_cov is not None else None,
@@ -4281,14 +3247,13 @@ def _debt_momentum_classifier(info, balance_sheet, fcf_series, price_history):
         flags.append("Price momentum decoupled from fundamentals, high reversal risk")
         return {
             "classification": "speculative_distress",
-            "label": "Speculative Distress",
+            "label": "A lot of debt and weak results",
             "color": "red",
             "narrative": (
-                f"Debt/EBITDA {debt_to_ebitda:.1f}× combined with weak fundamentals "
-                f"and price momentum.  Rally is not supported by improving cash flow "
-                f"or deleveraging, treat as momentum-driven, not fundamental."
+                f"Debt is {debt_to_ebitda:.1f} times yearly profit before interest, tax and "
+                "depreciation. The share price has risen over the past year, but the cash "
+                "coming in has not improved to match."
             ),
-            "premium_pct": 0.0,
             "flags": flags,
             "debt_to_ebitda": round(debt_to_ebitda, 2),
             "interest_coverage": round(interest_cov, 2) if interest_cov is not None else None,
@@ -4299,13 +3264,12 @@ def _debt_momentum_classifier(info, balance_sheet, fcf_series, price_history):
     if is_leveraged:
         return {
             "classification": "recovery_watch",
-            "label": "Recovery Watch",
+            "label": "A lot of debt",
             "color": "amber",
             "narrative": (
-                f"Debt/EBITDA {debt_to_ebitda:.1f}×, leveraged but signals mixed.  "
-                f"Watch for FCF stability and continued debt paydown."
+                f"Debt is {debt_to_ebitda:.1f} times yearly profit before interest, tax and "
+                "depreciation. Watch whether it keeps making enough cash to pay it down."
             ),
-            "premium_pct": 0.0,
             "flags": flags,
             "debt_to_ebitda": round(debt_to_ebitda, 2),
             "interest_coverage": round(interest_cov, 2) if interest_cov is not None else None,
@@ -4315,885 +3279,14 @@ def _debt_momentum_classifier(info, balance_sheet, fcf_series, price_history):
     # Default: not flagged
     return {
         "classification": "stable",
-        "label": "Stable Capital Structure",
+        "label": "Little debt",
         "color": "neutral",
-        "narrative": "Capital structure does not require special handling.",
-        "premium_pct": 0.0,
+        "narrative": "Its debt is not unusual.",
         "flags": [],
         "debt_to_ebitda": round(debt_to_ebitda, 2) if debt_to_ebitda is not None else None,
         "interest_coverage": round(interest_cov, 2) if interest_cov is not None else None,
         "debt_trend_pct": round(debt_trend * 100, 1) if debt_trend is not None else None,
     }
-
-
-# ── Verdict Summary (clean numbered "why" explanation) ─────────────────────
-
-def _build_verdict_summary(ticker, priced_for, implied_growth_pct, model_growth_pct,
-                            sector_ceiling_pct, sector_ceiling_label, price, iv,
-                            margin_of_safety, analyst_target,
-                            debt_momentum, is_cash_rich, cash_pct_of_mcap,
-                            is_mag7, is_structural_transformer,
-                            survival_floor=False, strategic_floor=None):
-    """
-    Distil the full analysis into a clean numbered explanation users can
-    actually read.  Replaces the dense flag list with: a one-line headline,
-    three numbered reasons, and a one-line verdict.
-
-    Returns dict: {headline, reasons, verdict, tier, color}
-    """
-    if not priced_for or not price or price <= 0 or iv is None:
-        return None
-
-    tier  = priced_for.get("tier")
-    label = priced_for.get("label")
-    color = priced_for.get("color", "blue")
-    reasons = []
-
-    # Reason 1, frame the price-vs-fundamentals story.  The CANONICAL signal
-    # is margin_of_safety (price vs IV); implied growth is an interesting
-    # secondary signal but can be noisy on leveraged or capex-heavy stocks
-    # where the reverse-DCF is non-monotonic.  When the two disagree, we
-    # trust MOS for the headline framing.
-    mos = margin_of_safety
-    has_growth = (implied_growth_pct is not None and model_growth_pct is not None
-                  and abs(model_growth_pct) > 0.5)
-    if has_growth and mos is not None:
-        gap_pp = implied_growth_pct - model_growth_pct
-        if mos > 5:
-            # MODEL SAYS UNDERVALUED, market is being conservative.
-            # Two separate facts: (1) growth-rate gap, (2) price gap.  We
-            # state them as distinct sentences so the reader doesn't try
-            # to derive 2 from 1 with arithmetic that doesn't add up.
-            if implied_growth_pct < -1:
-                ig_txt = f"contracting {abs(implied_growth_pct):.1f}%/yr"
-            elif implied_growth_pct < 2:
-                ig_txt = "near-zero growth"
-            elif implied_growth_pct < 5:
-                ig_txt = f"low single-digit growth (~{implied_growth_pct:.1f}%/yr)"
-            else:
-                ig_txt = f"~{implied_growth_pct:.1f}%/yr"
-            reasons.append(
-                f"The market is pricing in revenue growth of {ig_txt} for the "
-                f"next decade; VALUS forecasts {model_growth_pct:.1f}%/yr "
-                f"(~{abs(gap_pp):.0f}pp higher).  With that growth assumption, "
-                f"VALUS fair value of ${iv:.2f} sits {abs(mos):.0f}% above today's "
-                f"${price:.2f}, undervalued."
-            )
-        elif mos < -5:
-            # MODEL SAYS OVERVALUED, market paying for more growth than VALUS
-            # expects, or optionality the model can't price.
-            if implied_growth_pct > model_growth_pct + 1:
-                reasons.append(
-                    f"The market is pricing in ~{implied_growth_pct:.1f}%/yr "
-                    f"revenue growth for a decade; VALUS forecasts "
-                    f"{model_growth_pct:.1f}%/yr (~{abs(gap_pp):.0f}pp gap).  With "
-                    f"VALUS's lower growth assumption, fair value of ${iv:.2f} sits "
-                    f"{abs(mos):.0f}% below today's ${price:.2f}, overvalued."
-                )
-            else:
-                # Same/lower implied growth but still overvalued, capex, leverage,
-                # or shareholder-dilution math is doing the work.  Use MOS framing.
-                reasons.append(
-                    f"VALUS fair value of ${iv:.2f} sits {abs(mos):.0f}% below "
-                    f"today's price of ${price:.2f}, capital structure, capex "
-                    f"intensity, or share dilution explain more of the gap than growth."
-                )
-        else:
-            # Roughly fair value
-            reasons.append(
-                f"At ${price:.2f}, market and VALUS are broadly aligned, both expect "
-                f"~{model_growth_pct:.1f}% annual growth and the price reflects that."
-            )
-    elif iv and price and mos is not None:
-        # No reliable growth comparison, fall back to MOS-driven copy
-        if mos > 5:
-            reasons.append(
-                f"VALUS fair value of ${iv:.2f} sits {mos:.0f}% above today's "
-                f"price of ${price:.2f}, model sees the stock as underpriced."
-            )
-        elif mos < -5:
-            reasons.append(
-                f"VALUS fair value of ${iv:.2f} sits {abs(mos):.0f}% below today's "
-                f"price of ${price:.2f}, model sees the stock as overpriced."
-            )
-        else:
-            reasons.append(
-                f"VALUS fair value of ${iv:.2f} is broadly in line with today's "
-                f"price of ${price:.2f}."
-            )
-
-    # Reason 2, sector credibility check
-    if sector_ceiling_pct and implied_growth_pct is not None:
-        ratio = implied_growth_pct / sector_ceiling_pct
-        if ratio > 1.20:
-            reasons.append(
-                f"That growth rate exceeds the {sector_ceiling_label} sector ceiling of "
-                f"{sector_ceiling_pct:.0f}% by {(ratio-1)*100:.0f}%, only ~1% of public "
-                f"companies have sustained this for a decade."
-            )
-        elif ratio > 1.00:
-            reasons.append(
-                f"That growth rate sits at the {sector_ceiling_label} sector ceiling "
-                f"({sector_ceiling_pct:.0f}%), execution must be flawless."
-            )
-        elif ratio > 0.80:
-            reasons.append(
-                f"That growth rate is in the upper band for the {sector_ceiling_label} "
-                f"sector (ceiling {sector_ceiling_pct:.0f}%), credible but premium."
-            )
-        elif ratio > 0.40:
-            reasons.append(
-                f"That growth rate is well within the {sector_ceiling_label} sector "
-                f"ceiling of {sector_ceiling_pct:.0f}%, comfortable assumption."
-            )
-        else:
-            reasons.append(
-                f"That growth rate is significantly below the {sector_ceiling_label} "
-                f"sector ceiling of {sector_ceiling_pct:.0f}%, the market is being conservative."
-            )
-
-    # Reason 3, capital structure / cash position / analyst alignment
-    # Priority order: cash-rich (most differentiated) → debt classification →
-    # structural transformer → analyst alignment → Mag 7
-    third_reason = None
-
-    if is_cash_rich and cash_pct_of_mcap and cash_pct_of_mcap >= 15:
-        third_reason = (
-            f"Cash-loaded balance sheet, net cash is {cash_pct_of_mcap:.0f}% of market cap, "
-            f"providing strategic optionality (buybacks, M&A, R&D) and recession resilience "
-            f"not fully captured by DCF."
-        )
-    elif analyst_target and price:
-        at_gap = (analyst_target - price) / price * 100
-        if abs(at_gap) > 5:
-            direction = "above" if at_gap > 0 else "below"
-            third_reason = (
-                f"Sell-side analysts target ${analyst_target:.2f} ({abs(at_gap):.0f}% "
-                f"{direction} current price), they {'see further upside' if at_gap > 0 else 'see downside ahead'}."
-            )
-
-    if third_reason is None and debt_momentum:
-        dm_class = debt_momentum.get("classification")
-        if dm_class == "deleveraging":
-            third_reason = (
-                f"Debt is being paid down ({debt_momentum.get('debt_trend_pct', 0):.0f}% YoY) "
-                f"while FCF stays positive, equity rerating opportunity (already priced into IV)."
-            )
-        elif dm_class == "speculative_distress":
-            third_reason = (
-                f"Capital structure is stressed (Debt/EBITDA "
-                f"{debt_momentum.get('debt_to_ebitda', 0):.1f}×) and price momentum is "
-                f"not supported by improving fundamentals, high reversal risk."
-            )
-        elif dm_class == "healthy_leverage":
-            third_reason = (
-                f"Despite Debt/EBITDA {debt_momentum.get('debt_to_ebitda', 0):.1f}×, "
-                f"interest coverage is strong, leverage is not a downside risk."
-            )
-
-    if third_reason is None and is_structural_transformer:
-        third_reason = (
-            f"Structural Transformer status: market is pricing platform "
-            f"optionality (AI/robotics/autonomy) on top of base business, "
-            f"requires belief in long-tail upside scenarios."
-        )
-
-    if third_reason is None and is_mag7:
-        third_reason = (
-            f"As a Mag 7 member, this name moves with the broader AI productivity "
-            f"thesis, concentrated exposure in your portfolio amplifies that risk."
-        )
-
-    if third_reason:
-        reasons.append(third_reason)
-
-    # Verdict line, always matches the sign of margin_of_safety so it's
-    # consistent with the OVERVALUED/UNDERVALUED tag at the top of the page.
-    mos = margin_of_safety or 0
-    # Survival-floor names get distinct phrasing, Prof Shelton's note that
-    # strategically-anchored stocks shouldn't be tagged "overvalued" in the
-    # standard sense even when MOS is negative; the strategic backstop is
-    # what's missing from the DCF, not value to be skeptical of.
-    if survival_floor and mos < 0:
-        floor_applied = bool(strategic_floor and strategic_floor.get("applied"))
-        if floor_applied and mos > -10:
-            verdict = (f"Strategic re-rating opportunity, government-backed tier; "
-                       f"DCF lifts ${strategic_floor.get('dcf_iv'):.2f} → "
-                       f"${strategic_floor.get('floor_iv'):.2f} via subsidy, "
-                       f"book floor, and peer multiples.")
-        elif floor_applied and mos < -25:
-            # Honest framing: even with the strategic floor lifting IV
-            # toward sovereign-backstopped levels, the market price is
-            # *still* well above. This is the "Intel at $109 ATH" case
-            # where math is math, strategic backing matters but doesn't
-            # justify any price.
-            verdict = (f"Market is paying {abs(mos):.0f}% above the strategic "
-                       f"floor. DCF says ${strategic_floor.get('dcf_iv'):.2f}; "
-                       f"sovereign-backed floor lifts it to "
-                       f"${strategic_floor.get('floor_iv'):.2f}; market still "
-                       f"at ${price:.2f}. Even acknowledging CHIPS-Act / DoD "
-                       f"backing, this is priced for outcomes most companies "
-                       f"don't deliver.")
-        else:
-            verdict = (f"Premium for strategic floor, pure DCF undercounts the "
-                       f"government backstop on this name; survival probability "
-                       f"is anchored, not market-driven.")
-    elif tier == "deep_discount":
-        verdict = (f"VALUS sees this stock as undervalued by {abs(mos):.0f}%, market is "
-                   f"overly pessimistic; meaningful upside if fundamentals hold.")
-    elif tier == "discount":
-        verdict = (f"VALUS sees this stock as undervalued by {abs(mos):.0f}%, trading "
-                   f"below fundamental value.")
-    elif tier == "fair_value":
-        verdict = "VALUS and market are aligned, fair value zone, no clear edge."
-    elif tier == "growth":
-        verdict = (f"VALUS sees this stock as overvalued by {abs(mos):.0f}%, market is "
-                   f"paying a growth premium.")
-    elif tier == "excellence":
-        verdict = (f"VALUS sees this stock as overvalued by {abs(mos):.0f}%, market "
-                   f"expects flawless execution; limited margin of error if growth slows.")
-    elif tier == "miracle":
-        verdict = (f"VALUS sees this stock as overvalued by {abs(mos):.0f}%, market is "
-                   f"paying for outcomes very few companies achieve.")
-    else:
-        verdict = label or "Verdict pending."
-
-    return {
-        "tier":     tier,
-        "label":    label,
-        "color":    color,
-        "headline": f"{ticker} is {label}",
-        "reasons":  reasons,
-        "verdict":  verdict,
-    }
-
-
-# ── Cash-Rich Premium ──────────────────────────────────────────────────────
-
-def _cash_rich_premium(info, fx_rate, market_cap, base_fcf=None,
-                        sector=None, industry=None):
-    """
-    Cash-rich detection, three independent signals, take the maximum.
-
-    Signal A, NET CASH (existing): rewards companies with positive
-        net cash position; scaled to market cap.
-    Signal B, ABSOLUTE CASH HOARD (new): rewards mega-caps with $50B+
-        cash piles regardless of debt.  Captures AAPL/MSFT/GOOGL strategic
-        optionality that simple net-cash misses.
-    Signal C, FCF-COVERED DEBT (new): if FCF can clear all debt in
-        less than 2 years, the debt is "strategic" rather than distress.
-        We treat gross cash as effective net cash for premium calc.
-
-    Final premium = max(A, B, C), capped at +10%.
-
-    EXCLUSIONS: Financials (banks/insurance/asset-managers/broker-dealers).
-    Their balance-sheet "cash" includes deposits, float, and AUM-related
-    balances that are NOT strategic optionality.
-
-    Returns (premium_pct, is_cash_rich, cash_pct_of_mcap, narrative).
-    """
-    # Exclude depository banks, asset managers, brokerages, and capital
-    # markets, their balance-sheet cash includes deposits / float / AUM,
-    # not strategic optionality.  We DO include conglomerate holding
-    # companies (Berkshire-class) where the cash is genuine optionality.
-    s_lower = (sector or "").lower()
-    i_lower = (industry or "").lower()
-    _exclude_industries = (
-        "bank",                # any bank (regional, money center, etc.)
-        "thrift",
-        "credit services",
-        "savings",
-        "asset management",
-        "capital markets",
-        "investment brokerage",
-        "securities brokerage",
-        "mortgage finance",
-    )
-    if any(x in i_lower for x in _exclude_industries):
-        return 0.0, False, None, None
-
-    total_cash = (safe(info.get("totalCash"), 0) or 0) * fx_rate
-    total_debt = (safe(info.get("totalDebt"), 0) or 0) * fx_rate
-    net_cash   = total_cash - total_debt
-    fcf        = float(base_fcf) if base_fcf else 0.0
-
-    if not market_cap or market_cap <= 0:
-        return 0.0, False, None, None
-
-    cash_b_abs = total_cash / 1e9   # gross cash in $B
-
-    # ── Signal A, Net cash as % of market cap ───────────────────────────
-    pct_net = (net_cash / market_cap * 100) if net_cash > 0 else 0.0
-    if   pct_net >= 35: prem_a = 0.10
-    elif pct_net >= 20: prem_a = 0.06
-    elif pct_net >= 10: prem_a = 0.03
-    else:               prem_a = 0.0
-
-    # ── Signal B, Absolute cash hoard (catches AAPL/MSFT/GOOGL/BRK) ─────
-    if   cash_b_abs >= 200: prem_b = 0.06
-    elif cash_b_abs >= 100: prem_b = 0.04
-    elif cash_b_abs >=  50: prem_b = 0.02
-    else:                   prem_b = 0.0
-
-    # ── Signal C, FCF coverage of debt (strategic vs distressed leverage) ─
-    prem_c = 0.0
-    years_to_payoff = None
-    if fcf > 0 and total_debt > 0:
-        years_to_payoff = total_debt / fcf
-        if years_to_payoff < 2.0:
-            # Treat gross cash as effective net cash since debt is non-threat
-            pct_c = (total_cash / market_cap * 100) if market_cap > 0 else 0
-            if   pct_c >= 35: prem_c = 0.07
-            elif pct_c >= 20: prem_c = 0.05
-            elif pct_c >= 10: prem_c = 0.03
-            else:             prem_c = 0.0
-
-    premium = max(prem_a, prem_b, prem_c)
-    if premium <= 0:
-        return 0.0, False, None, None
-
-    is_rich = True
-    pct = max(pct_net, (cash_b_abs / (market_cap / 1e9) * 100) if market_cap > 0 else 0)
-
-    # Narrative explains which signal fired
-    parts = []
-    if prem_a == premium and prem_a > 0:
-        parts.append(f"net cash {pct_net:.0f}% of market cap")
-    if prem_b == premium and prem_b > 0:
-        parts.append(f"${cash_b_abs:.0f}B absolute cash hoard")
-    if prem_c == premium and prem_c > 0 and years_to_payoff is not None:
-        parts.append(f"FCF clears all debt in {years_to_payoff:.1f} years")
-    why = " · ".join(parts) if parts else f"cash position is {pct:.0f}% of market cap"
-
-    narrative = (
-        f"Cash-loaded balance sheet, {why}.  Strategic optionality "
-        f"(buybacks, M&A, R&D) and recession resilience justify a "
-        f"+{int(premium*100)}% IV premium not captured by raw FCF."
-    )
-    return premium, is_rich, round(pct, 1), narrative
-
-
-# ── Scenario Coherence Enforcer ─────────────────────────────────────────────
-
-def _reality_reconciliation(iv, price, analyst_target, implied_g, sector, industry,
-                             is_structural_transformer=False, moat_detected=False):
-    """
-    Reality Reconciliation Layer, when the model is materially off from market
-    price AND the sell-side consensus aligns with market (not the model), the
-    model is likely missing something the simple DCF cannot capture: growth
-    optionality, contract pipelines, network effects, AI / robotics platform
-    value, brand premiums, etc.
-
-    Decision tree:
-      1. Significant gap?  |IV − price| / price > 0.25  (else: skip, model is fine)
-      2. Analyst alignment? analyst target on the price side, not the model side
-      3. Credibility check: implied growth from reverse-DCF must be ≤ sector
-         ceiling × 1.2.  If yes, blend.  If no, the gap is speculative, leave
-         model alone but flag it.
-
-    Blend formula (conservative, model still dominates):
-        new_IV = 0.6875 × model_IV + 0.3125 × analyst_target
-
-    Sector ceilings (max sustainable Stage-1 growth):
-        Structural transformer:        50%
-        High-growth tech / fintech:    40%
-        Communications / SaaS:         35%
-        Healthcare / Biotech:          35%
-        Default:                       25%
-        Banking / Insurance:           20%
-        Energy / Materials:            15%
-
-    Returns (reconciled_iv, was_reconciled, pre_iv, reason_string).
-    """
-    if iv is None or not price or price <= 0:
-        return iv, False, iv, None
-
-    pre_iv = round(float(iv), 2)
-    gap_pct = (iv - price) / price
-
-    # Skip when model and market are reasonably close
-    if abs(gap_pct) <= 0.25:
-        return iv, False, pre_iv, None
-
-    # Skip when no analyst target available, can't validate the gap
-    if not analyst_target or float(analyst_target) <= 0:
-        return iv, False, pre_iv, None
-    at = float(analyst_target)
-
-    # Direction: is the model below price (undervaluing) or above (overvaluing)?
-    model_below = iv < price
-    # Analyst alignment: analyst must side with PRICE, not with model.
-    # (Model below price → analyst should be near or above price.)
-    # (Model above price → analyst should be near or below price.)
-    if model_below:
-        analyst_aligned_with_market = at >= price * 0.92
-    else:
-        analyst_aligned_with_market = at <= price * 1.08
-
-    if not analyst_aligned_with_market:
-        # Analysts agree with our model, the divergence is genuine, don't blend
-        return iv, False, pre_iv, "Analyst consensus agrees with VALUS model, divergence trusted"
-
-    # Sector growth ceiling
-    s_lower   = (sector   or "").lower()
-    ind_lower = (industry or "").lower()
-
-    if is_structural_transformer:
-        ceiling = 0.50
-        ceiling_label = "Structural Transformer (50%)"
-    elif moat_detected and ("technology" in s_lower or "communication" in s_lower):
-        ceiling = 0.45
-        ceiling_label = "Moat-Tech (45%)"
-    elif "technology" in s_lower or "communication" in s_lower:
-        ceiling = 0.40
-        ceiling_label = "Tech / Comms (40%)"
-    elif any(x in ind_lower for x in [
-            "capital markets", "securities brokerage", "consumer lending",
-            "online lending", "fintech", "financial exchanges"]):
-        ceiling = 0.40
-        ceiling_label = "Growth Fintech (40%)"
-    elif "healthcare" in s_lower or "biotech" in ind_lower:
-        ceiling = 0.35
-        ceiling_label = "Healthcare (35%)"
-    elif "financial" in s_lower or "bank" in ind_lower or "insurance" in ind_lower:
-        ceiling = 0.20
-        ceiling_label = "Banking / Insurance (20%)"
-    elif "energy" in s_lower or "materials" in s_lower or "mining" in ind_lower:
-        ceiling = 0.15
-        ceiling_label = "Energy / Materials (15%)"
-    else:
-        ceiling = 0.25
-        ceiling_label = "Default (25%)"
-
-    # Credibility check: only reconcile if implied growth is within ceiling × 1.2
-    if implied_g is not None:
-        if implied_g > ceiling * 1.2:
-            # Market is pricing in growth that exceeds the credible sector ceiling.
-            # Don't blend, flag the speculation but trust the model.
-            return (iv, False, pre_iv,
-                    f"Market implies {implied_g*100:.1f}% growth, exceeds {ceiling_label} "
-                    f"ceiling × 1.2; speculative gap left unblended")
-        if implied_g < -0.05:
-            # Market pricing in contraction below -5%, distress signal, trust model
-            return (iv, False, pre_iv,
-                    f"Market implies {implied_g*100:.1f}% (contraction), distress signal, "
-                    f"model trusted")
-
-    # Blend model 68.75%, analyst 31.25% -- the same 55:25 ratio as before,
-    # renormalised after removing the 20% weight on current market price.
-    # That term was the single largest reason the fair value tracked the
-    # price: a valuation that is 20% "whatever it costs today" cannot
-    # meaningfully tell you whether today's price is right.
-    new_iv = round(0.6875 * iv + 0.3125 * at, 2)
-    direction = "upward" if new_iv > iv else "downward"
-    pct_change = abs(new_iv - iv) / max(iv, 0.01) * 100
-    reason = (
-        f"Reality Reconciliation ({direction}, {pct_change:.1f}%): model gap "
-        f"{abs(gap_pct)*100:.0f}% with credible implied growth "
-        f"{(implied_g or 0)*100:.1f}% ≤ {ceiling_label} ceiling. "
-        f"Blend: 69% model · 31% analyst consensus."
-    )
-    return new_iv, True, pre_iv, reason
-
-
-def build_expectation_gap(implied_g, model_g, price, model_iv_pre_sultan,
-                           analyst_growth, sector, yrs=10):
-    """
-    Given implied and model growth rates, produce the full Expectation Gap
-    payload: narrative sentences, disagreement score (0-10), and flags.
-
-    implied_g, rate market is pricing in (from reverse DCF)
-    model_g, VALUS Stage-1 forecast (s1)
-    price, current market price
-    model_iv_pre_sultan, VALUS IV before Sultan Split (consensus_anchor_pre_iv)
-    analyst_growth, sell-side consensus growth (or None)
-    sector, for industry benchmark comparisons
-    """
-    if implied_g is None or model_g is None or model_g <= 0:
-        return None
-
-    gap_pp   = round((implied_g - model_g) * 100, 1)      # percentage points
-    gap_pct  = round((implied_g - model_g) / model_g * 100, 1)  # % of model
-
-    ig_pct   = round(implied_g * 100, 1)
-    mg_pct   = round(model_g   * 100, 1)
-
-    # Market disagreement vs model IV
-    model_disagrees_pct = None
-    if model_iv_pre_sultan and price and price > 0:
-        model_disagrees_pct = round((model_iv_pre_sultan - price) / price * 100, 1)
-
-    # ── Expectation Gap Score (0-10) ────────────────────────────────────────
-    # 0 = market and model fully agree | 10 = massive disagreement
-    raw_score = min(abs(gap_pp) / 3.0, 10.0)   # every 3pp of gap = 1 point
-    score = round(raw_score, 1)
-
-    # ── Narrative sentences ─────────────────────────────────────────────────
-    direction = "above" if implied_g > model_g else "below"
-    market_view = "overvalued" if model_iv_pre_sultan and model_iv_pre_sultan < price else "undervalued"
-
-    primary = (
-        f"To justify today's price, revenue must grow ~{ig_pct}% for {yrs} years. "
-        f"Our model forecasts {mg_pct}%, a {abs(gap_pp)}pp expectation gap."
-    )
-
-    if gap_pp > 0:
-        verdict = (
-            f"The market is pricing in {abs(gap_pp)}pp more growth than VALUS forecasts. "
-            f"Our model sees this stock as {market_view} by {abs(model_disagrees_pct or 0):.0f}%."
-        )
-    else:
-        verdict = (
-            f"The market demands {abs(gap_pp)}pp less growth than VALUS forecasts, "
-            f"our model sees significant upside the market has not priced in."
-        )
-
-    # ── Unrealistic assumption flags ────────────────────────────────────────
-    flags = []
-
-    if implied_g > 0.50:
-        flags.append(f"Market implies {ig_pct}% sustained growth, fewer than 1% of public companies have achieved this over 10 years.")
-
-    elif implied_g > 0.35:
-        flags.append(f"Market implies {ig_pct}% growth, historically achieved only by hyper-scalers in early expansion phases.")
-
-    elif implied_g > 0.25:
-        flags.append(f"Market implies {ig_pct}% growth, above the top-decile long-run growth rate for S&P 500 companies.")
-
-    if analyst_growth and implied_g > analyst_growth * 2.0:
-        cons_pct = round(analyst_growth * 100, 1)
-        flags.append(f"Market prices in {ig_pct}% growth vs sell-side consensus of {cons_pct}%, a 2× premium above analyst expectations.")
-
-    if implied_g < 0:
-        flags.append("Market is pricing in negative growth, the stock is discounting a contraction scenario.")
-
-    if abs(gap_pp) < 5 and score < 2:
-        flags.append("Market and model are broadly aligned, no major expectation mismatch detected.")
-
-    return {
-        "implied_growth_pct":    ig_pct,
-        "model_growth_pct":      mg_pct,
-        "gap_pp":                gap_pp,
-        "gap_pct":               gap_pct,
-        "score":                 score,               # 0-10
-        "primary_narrative":     primary,
-        "verdict_narrative":     verdict,
-        "flags":                 flags,
-        "market_disagrees_pct":  model_disagrees_pct,
-        "market_view":           market_view,
-    }
-
-
-# ── FIN 415 FCFE Model ─────────────────────────────────────────────────────────
-# Implements the exact bottom-up FCFE formula from the FIN 415 DCF Equity Analyst
-# Template (Spring 2026). Discount rate = Cost of Equity (Ke), not WACC.
-# No net-debt bridge needed, FCFE is already an equity cash flow.
-
-def run_fin415_fcfe(
-    revenue_base, cogs_base, fixed_costs_base, da_base, amort_base,
-    ppe_base, ltd_base, interest_rate, tax_rate, shares,
-    rev_growths,      # list[float] length=yrs, one rate per year
-    cogs_growth,      # float | list[float], COGS growth (per-year, see _at())
-    fc_growth,        # float, operating leverage: fixed costs grow slower than rev
-    da_growth,        # float, D&A tracks capex intensity
-    amort_growth,     # float, amortization (usually slow/flat)
-    ppe_growth,       # float, net PPE asset base growth
-    ltd_growth,       # float, LTD growth (negative = debt paydown)
-    ke,               # float, cost of equity (CAPM discount rate)
-    tgr,              # float, terminal growth rate
-    yrs=10,
-    max_op_margin=None,   # float | None, ceiling on projected operating margin
-):
-    """
-    FIN 415 bottom-up FCFE DCF, exact cell-by-cell logic from the Excel NPV tab.
-
-    FCFE[y] = EBIT − NetCapex + D&A + Amort − Interest×(1−Tax) + ΔDebt
-    TV      = FCFE[10] × (1+TGR) / (Ke − TGR) / (1+Ke)^10
-    NPV     = Σ PV(FCFE) + TV
-    Price   = NPV / Shares
-
-    Returns (fair_price, fcfe_rows, pv_terminal, npv, op_margins_by_year).
-    """
-    if ke <= tgr:
-        tgr = ke - 0.005
-
-    rev   = revenue_base
-    cogs  = cogs_base
-    fc    = fixed_costs_base
-    da    = da_base
-    amort = amort_base
-    ppe   = ppe_base
-    ltd   = ltd_base
-
-    fcfe_rows = []
-    total_pv  = 0.0
-
-    def _at(v, year):
-        """Growth inputs may be a flat scalar or a per-year sequence.
-
-        Cost lines have to be able to step down when revenue steps down from
-        Stage 1 to Stage 2, otherwise costs compound at the Stage 1 rate for
-        all ten years while revenue slows, and operating margin collapses into
-        a negative terminal value on any high-growth company.
-        """
-        if isinstance(v, (list, tuple)):
-            return v[min(year - 1, len(v) - 1)]
-        return v
-
-    for y in range(1, yrs + 1):
-        g_rev = rev_growths[y - 1]
-
-        # Income statement projections
-        rev   = rev   * (1 + g_rev)
-        cogs  = cogs  * (1 + _at(cogs_growth,  y))
-        fc    = fc    * (1 + _at(fc_growth,    y))
-        da    = da    * (1 + _at(da_growth,    y))
-        amort = amort * (1 + _at(amort_growth, y))
-        ebit  = rev - cogs - fc - da
-
-        # Operating-margin ceiling.  The cost ratios expand margin every single
-        # year, so an unconstrained ten-year run drifts to margins almost no
-        # real company sustains.  Cap it, and push the excess back into COGS so
-        # the cost base carries forward consistently instead of the cap being
-        # silently re-breached next year.
-        if max_op_margin is not None and rev > 0:
-            _ceiling = rev * max_op_margin
-            if ebit > _ceiling:
-                cogs += ebit - _ceiling
-                ebit  = _ceiling
-
-        # Debt / interest
-        interest   = ltd * interest_rate          # interest on beginning-of-year LTD
-        taxes      = max((ebit - interest) * tax_rate, 0.0)
-
-        # CapEx (net fixed asset change)
-        beg_ppe   = ppe
-        ppe       = ppe * (1 + _at(ppe_growth, y))
-        net_capex = (ppe - beg_ppe) + da          # mirrors Excel: EndPPE − BegPPE + DA
-
-        # Debt change
-        beg_ltd    = ltd
-        ltd        = ltd * (1 + _at(ltd_growth, y))
-        delta_debt = ltd - beg_ltd                # positive = new borrowing
-
-        # FCFE = net income + non-cash charges - gross capex + net new borrowing.
-        #
-        # Two corrections vs the original Excel transcription:
-        #   1. Taxes are actually subtracted.  `taxes` was computed above and
-        #      then dropped, while the interest tax shield was still taken, so
-        #      the model paid no tax on operating profit.  That overstated fair
-        #      value by roughly a third for a typical profitable company.
-        #   2. `amort` is no longer added back.  It is never charged in `ebit`
-        #      (line above: rev - cogs - fc - da), and `da` is read from the
-        #      "Depreciation And Amortization" line, which already includes it.
-        #      Adding it back was free cash flow from nowhere.
-        #
-        # `net_capex` is gross fixed-asset spend (EndPPE - BegPPE + DA), so
-        # `+ da - net_capex` correctly nets to the change in net PPE.
-        net_income = ebit - interest - taxes
-        fcfe = (net_income
-                + da
-                - net_capex
-                + delta_debt)
-
-        pv        = fcfe / ((1 + ke) ** y)
-        total_pv += pv
-
-        fcfe_rows.append({
-            "year":      y,
-            "revenue":   round(rev, 0),
-            "ebit":      round(ebit, 0),
-            "fcfe":      round(fcfe, 0),
-            "pv":        round(pv, 0),
-            "op_margin": round(ebit / rev * 100, 2) if rev > 0 else 0.0,
-        })
-
-    # Terminal value, Gordon Growth on Year-N FCFE, discounted back N years
-    tv_fcfe      = fcfe_rows[-1]["fcfe"] * (1 + tgr)
-    terminal_val = tv_fcfe / (ke - tgr)
-    pv_terminal  = terminal_val / ((1 + ke) ** yrs)
-
-    npv        = total_pv + pv_terminal
-    fair_price = npv / shares if shares > 0 else None
-    op_margins = [r["op_margin"] for r in fcfe_rows]
-
-    return fair_price, fcfe_rows, pv_terminal, npv, op_margins
-
-
-def _extract_fin415_inputs(info, income_stmt, cashflow, balance_sheet, fx_rate):
-    """
-    Pull base-year (TTM / most-recent annual) line items needed by run_fin415_fcfe().
-    Applies fallback heuristics when individual items are unavailable.
-    Returns a dict, or None if critical base data is missing.
-    """
-    def _get(stmt, *labels):
-        """Read first matching label from a DataFrame index; returns abs value × fx."""
-        if stmt is None or stmt.empty:
-            return None
-        for lbl in labels:
-            if lbl in stmt.index:
-                v = safe(stmt.loc[lbl].iloc[0])
-                if v is not None:
-                    return abs(float(v)) * fx_rate
-        return None
-
-    # ── Revenue and COGS ──────────────────────────────────────────────────────
-    revenue = (safe(info.get("totalRevenue"), 0) or 0) * fx_rate
-    cogs    = (safe(info.get("costOfRevenue"), 0) or 0) * fx_rate
-    if not revenue or revenue <= 0:
-        return None
-
-    # ── Fixed (operating) costs = total opex minus COGS ─────────────────────
-    total_opex  = _get(income_stmt, "Total Expenses", "Operating Expense",
-                       "Total Operating Expenses") or 0
-    fixed_costs = max(total_opex - cogs, revenue * 0.10)   # floor 10% of revenue
-
-    # ── D&A and amortisation ──────────────────────────────────────────────────
-    da    = (_get(cashflow, "Depreciation And Amortization", "Depreciation",
-                  "Depreciation Depletion And Amortization")
-             or revenue * 0.04)
-    amort = (_get(cashflow, "Amortization Of Intangibles", "Amortization")
-             or 0.0)
-
-    # ── Net PPE ───────────────────────────────────────────────────────────────
-    ppe = (_get(balance_sheet, "Net PPE", "Net Property Plant And Equipment",
-                "Property Plant And Equipment Net",
-                "Properties")
-           or revenue * 0.25)
-
-    # ── Long-term debt ────────────────────────────────────────────────────────
-    ltd = (safe(info.get("longTermDebt") or info.get("totalDebt"), 0) or 0) * fx_rate
-
-    # ── Interest rate on LTD ─────────────────────────────────────────────────
-    iexp          = (_get(income_stmt, "Interest Expense Non Operating",
-                          "Interest Expense") or 0.0)
-    interest_rate = (iexp / ltd) if ltd > 0 else 0.05
-    interest_rate = min(max(interest_rate, 0.01), 0.15)
-
-    # ── Effective tax rate ────────────────────────────────────────────────────
-    tax_raw  = safe(info.get("effectiveTaxRate"))
-    tax_rate = float(min(max(tax_raw, 0.10), 0.35)) if tax_raw else 0.21
-
-    # ── Shares outstanding ────────────────────────────────────────────────────
-    shares = safe(info.get("sharesOutstanding")
-                  or info.get("impliedSharesOutstanding"), 0) or 0
-    if shares <= 0:
-        return None
-
-    return {
-        "revenue":      revenue,
-        "cogs":         cogs,
-        "fixed_costs":  fixed_costs,
-        "da":           da,
-        "amort":        amort,
-        "ppe":          ppe,
-        "ltd":          ltd,
-        "interest_rate": interest_rate,
-        "tax_rate":     tax_rate,
-        "shares":       shares,
-    }
-
-
-# ── Bank-appropriate DCF (Net Income → FCFE) ──────────────────────────────────
-
-def run_banking_fcfe(info, fx_rate, ke, tg, yrs=10, growth=None):
-    """
-    Bank-appropriate Dividend-Adjusted FCFE.
-
-    Banks have no meaningful CapEx or working-capital cycle, their economics
-    are: Net Income → retained earnings (regulatory capital) → dividends to
-    equity.  For an equity-DCF, FCFE collapses to Net Income (the cash
-    available to equity holders, since regulatory reinvestment is a
-    book-equity entry, not an actual cash drain).
-
-    Compounds NI over a linear taper from g₁ to TG over `yrs` years, then
-    Gordon-Growth terminal value, all discounted at Cost of Equity Ke.
-
-    Returns (fair_price, npv) or (None, None) on missing data.
-    """
-    if ke is None or tg is None or ke <= tg:
-        if ke is not None and tg is not None:
-            tg = ke - 0.005
-        else:
-            return None, None
-
-    ni = safe(info.get("netIncomeToCommon")) or safe(info.get("netIncome"))
-    shares = safe(info.get("sharesOutstanding") or info.get("impliedSharesOutstanding"))
-    if not (ni and ni > 0 and shares and shares > 0):
-        return None, None
-
-    g1 = growth if growth is not None else (
-        safe(info.get("earningsGrowth")) or
-        safe(info.get("revenueGrowth")) or 0.06
-    )
-    g1 = min(max(float(g1), 0.02), 0.20)   # banking earnings growth: 2-20%
-
-    ni_curr  = float(ni) * fx_rate
-    pv_total = 0.0
-    last_fcfe = ni_curr
-
-    for y in range(1, yrs + 1):
-        # Linear taper from g₁ → tg
-        gy = g1 + (tg - g1) * (y - 1) / max(yrs - 1, 1)
-        ni_curr  = ni_curr * (1 + gy)
-        last_fcfe = ni_curr
-        pv_total += ni_curr / ((1 + ke) ** y)
-
-    # Gordon Growth terminal value on year-N FCFE
-    tv     = last_fcfe * (1 + tg) / (ke - tg)
-    pv_tv  = tv / ((1 + ke) ** yrs)
-    npv    = pv_total + pv_tv
-    fair_price = npv / float(shares)
-    return round(max(fair_price, 0.0), 2), npv
-
-
-# ── Single DCF run ─────────────────────────────────────────────────────────────
-
-def run_dcf_single(base_fcf, s1, s2, tg, wacc, yrs, info, fx_rate,
-                   net_debt_override=None, stage1_years=None,
-                   shares_override=None):
-    """
-    Run one DCF scenario. base_fcf must already be in trading currency.
-    net_debt_override: pass pre-computed net debt (e.g. from quarterly balance sheet)
-    to bypass the info-dict lookup, important for mega-caps where cash is material.
-    stage1_years: how many years to use s1 growth (default: yrs // 2).
-      Pass yrs to keep Stage 1 growth for the full projection horizon (Backbone moat).
-    shares_override: skip info-dict lookup for shares outstanding.  Used by the
-      /api/dcf/recompute endpoint so it doesn't need the full yfinance info dict
-      to replay the math with user-overridden assumptions.
-    Returns (intrinsic_value, projected_rows, enterprise_value, equity_value, pv_terminal).
-    """
-    if wacc <= tg:
-        tg = wacc - 0.01
-    s1_cutoff = stage1_years if stage1_years is not None else (yrs // 2)
-    fcf_run = base_fcf
-    projected = []
-    for y in range(1, yrs + 1):
-        g = s1 if y <= s1_cutoff else s2
-        fcf_run = fcf_run * (1 + g)
-        pv = fcf_run / ((1 + wacc) ** y)
-        projected.append({"year": y, "fcf": fcf_run, "pv": pv, "growth": g})
-
-    tv_fcf = projected[-1]["fcf"] * (1 + tg)
-    terminal_val = tv_fcf / (wacc - tg)
-    pv_terminal  = terminal_val / ((1 + wacc) ** yrs)
-    total_pv_fcf = sum(p["pv"] for p in projected)
-    ev           = total_pv_fcf + pv_terminal
-
-    if net_debt_override is not None:
-        net_debt = net_debt_override
-    else:
-        cash     = (safe(info.get("totalCash"), 0) or 0) * fx_rate
-        debt     = (safe(info.get("totalDebt"), 0) or 0) * fx_rate
-        net_debt = debt - cash
-    eq_val = ev - net_debt
-
-    if shares_override is not None:
-        shares = shares_override
-    else:
-        shares = safe(info.get("sharesOutstanding") or info.get("impliedSharesOutstanding"), 0) or 0
-    iv     = (eq_val / shares) if shares and shares > 0 else None
-    return iv, projected, ev, eq_val, pv_terminal
 
 
 # ── Free Cash Flow ─────────────────────────────────────────────────────────────
@@ -5306,18 +3399,6 @@ def get_base_fcf(info, stock):
 
     return None, None
 
-
-# ── Growth rate estimation ─────────────────────────────────────────────────────
-
-# ── Blended Growth Calculator ─────────────────────────────────────────────────
-# Combines historical revenue/earnings/FCF, next-2y analyst estimates, and
-# Finviz 5-year EPS estimate into Stage-1 / Stage-2 / terminal growth rates.
-# Falls back to industry-level proxy when data is sparse or volatile.
-# Terminal growth is soft-capped at 6% (industry permitting), hard-capped at
-# 8%, and never allowed to exceed Stage-2 minus 0.5pp.
-
-_FINVIZ_GROWTH_CACHE = {}        # {ticker: (timestamp, growth_or_none)}
-_FINVIZ_GROWTH_CACHE_TTL = 6 * 3600   # 6h, Finviz updates daily at most
 
 # Long-history income statement cache. Sources data from SEC EDGAR's
 # companyfacts API, 25+ years of annual revenue/net income, free, no key.
@@ -5436,13 +3517,6 @@ def _get_long_income_history(ticker):
 
 
 # ── Historical Valuation (Phase A) ────────────────────────────────────────────
-# Point-in-time DCF replay: at each annual cutoff over the last 5 years, fetch
-# the financials that were *publicly known on that date* via EDGAR companyfacts,
-# then run the existing DCF engine with deterministic growth assumptions
-# derived solely from data available at that point in history.  Combined with a
-# monthly close-price line, this powers the Valuation History chart that
-# competitors (alphaspread.com, simplywall.st) ship as a paid feature.
-#
 # Caching strategy: per-ticker companyfacts JSON cached 24h; computed history
 # points cached 12h (refreshes when a new 10-K filing lands).
 _SEC_COMPANYFACTS_CACHE = {}      # {ticker: (timestamp, facts_dict)}
@@ -5499,11 +3573,13 @@ def _sec_dei_facts(ticker):
     return None
 
 
-def _pit_latest_value(facts, concepts, asof_iso, units=("USD",), forms=None):
+def _pit_latest_value(facts, concepts, asof_iso, units=("USD",), forms=None, since=""):
     """
     Most-recent value for any of `concepts`, restricted to records where
     `filed <= asof_iso` and form ∈ forms (if provided). Picks the record with
     the latest `end` date (the most recent reporting period known by asof).
+    `since` drops periods that ended before it: companies change the names they
+    file under, and a figure from an abandoned one would otherwise live forever.
     Returns float or None.
     """
     if not facts:
@@ -5521,7 +3597,7 @@ def _pit_latest_value(facts, concepts, asof_iso, units=("USD",), forms=None):
                     continue
                 end = x.get("end")
                 val = x.get("val")
-                if not end or val is None:
+                if not end or val is None or end < since:
                     continue
                 if best_end is None or end > best_end:
                     best_end = end
@@ -5561,10 +3637,6 @@ _FCF_CAPEX_CONCEPTS = (
     "PaymentsToAcquirePropertyPlantAndEquipment",
     "PaymentsToAcquireProductiveAssets",
 )
-_DEBT_CONCEPTS = (
-    "LongTermDebt",
-    "LongTermDebtNoncurrent",
-)
 _SHORT_DEBT_CONCEPTS = (
     "LongTermDebtCurrent",
     "DebtCurrent",
@@ -5595,20 +3667,6 @@ def _pit_shares(facts_gaap, facts_dei, asof_iso):
     return None
 
 
-def _trailing_cagr_at(annual_dict, asof_year, lookback=3):
-    """CAGR of last `lookback` available FYs ≤ asof_year. None if too few points."""
-    years = sorted([int(y) for y in annual_dict if int(y) <= asof_year], reverse=True)
-    vals  = [annual_dict[str(y)] for y in years[:lookback + 1]
-             if annual_dict.get(str(y)) and annual_dict[str(y)] > 0]
-    if len(vals) < 3:
-        return None
-    n = len(vals) - 1
-    try:
-        return (vals[0] / vals[-1]) ** (1 / n) - 1
-    except Exception:
-        return None
-
-
 def _get_monthly_price_history(ticker, years=5):
     """Monthly close prices for the last `years` years. Returns [{date, price}] list."""
     try:
@@ -5629,25 +3687,40 @@ def _get_monthly_price_history(ticker, years=5):
         return []
 
 
+_OPERATING_CONCEPTS = ("OperatingIncomeLoss",)
+_EQUITY_CONCEPTS = ("StockholdersEquity",
+                    "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest")
+_INVESTMENT_CONCEPTS = ("MarketableSecuritiesNoncurrent", "LongTermInvestments")
+_SHORT_INVESTMENT_CONCEPTS = ("MarketableSecuritiesCurrent", "ShortTermInvestments",
+                              "AvailableForSaleSecuritiesDebtSecuritiesCurrent")
+
+
+def _splits_since(ticker, day_iso):
+    """How many of today's shares one share from `day_iso` has become. Yahoo
+    restates old prices for splits and filings do not, so without this a 10:1
+    split makes every earlier fair value ten times too high."""
+    try:
+        s = yf.Ticker(ticker).splits
+        out = 1.0
+        for when, ratio in s.items():
+            if when.date().isoformat() > day_iso and ratio and ratio > 0:
+                out *= float(ratio)
+        return out
+    except Exception:
+        return 1.0
+
+
 def get_valuation_history(ticker, info, fx_rate=1.0, sector=None, industry=None):
     """
-    Build a 5-year valuation history for the chart: at each annual cutoff,
-    replay DCF using only data publicly known at that date. Combined with
-    monthly close prices.
+    What the model would have said at each of the last five year-ends, using
+    only accounts filed by that date, next to monthly prices.
 
-    Uses deterministic growth assumptions (point-in-time trailing CAGR with
-    sector guardrails), no Claude calls, no analyst estimates of the future.
-    Cached 12h per ticker.
+    It is the same model as the headline. The Treasury yield and beta are held
+    at today's level, so the line shows the business changing and not interest
+    rates. There are no analyst forecasts in it, because old ones are not kept.
 
-    Returns dict:
-      {
-        "ticker": str,
-        "currency": "USD",
-        "iv_points":   [{date, iv, fcf, growth_used, cagr_at_date}],
-        "price_points":[{date, price}],
-        "method": "edgar_pit_dcf_v1",
-      }
-    or None when EDGAR data isn't available (non-US filer, etc.).
+    Returns {ticker, currency, iv_points: [{date, iv, low, high, growth_used}],
+    price_points: [{date, price}], method}, or None without SEC filings.
     """
     if not ticker:
         return None
@@ -5655,340 +3728,73 @@ def get_valuation_history(ticker, info, fx_rate=1.0, sector=None, industry=None)
     cached = _VALUATION_HISTORY_CACHE.get(t)
     if cached and (time.time() - cached[0]) < _VALUATION_HISTORY_CACHE_TTL:
         return cached[1]
-
-    facts_gaap = _sec_companyfacts(t)
-    if not facts_gaap:
+    gaap = _sec_companyfacts(t)
+    if not gaap:
         _VALUATION_HISTORY_CACHE[t] = (time.time(), None)
         return None
-    facts_dei  = _sec_dei_facts(t)
+    dei = _sec_dei_facts(t)
+    info = info or {}
+    # The first year-end is a little more than five years back, and Yahoo's next
+    # longer period is ten.
+    all_prices = _get_monthly_price_history(t, years=10)
+    risk_free = get_risk_free_rate()
+    beta = safe(info.get("beta")) or _default_beta(sector or "", industry or "")
 
-    # Resolve sector params for guardrails (default if unknown).
-    ind_key = _classify_industry(sector or "", industry or "")
-    ind_params = INDUSTRY_PARAMS.get(ind_key, INDUSTRY_PARAMS["default"])
-
-    # Annual revenue series for point-in-time CAGR.
-    rev_annual_full = _pit_annual_series(facts_gaap, _SEC_REVENUE_CONCEPTS, "9999-12-31")
-
-    today = date.today()
-    iv_points = []
-
+    today, iv_points = date.today(), []
     for years_ago in range(5, -1, -1):
-        asof = date(today.year - years_ago, today.month, 1) - timedelta(days=1)
-        asof_iso = asof.isoformat()
-
-        # FCF (annual): take latest 10-K OCF and CapEx as of asof.
-        ocf = _pit_latest_value(facts_gaap, _FCF_OCF_CONCEPTS, asof_iso, forms=("10-K",))
-        if ocf is None or ocf <= 0:
+        asof = (date(today.year - years_ago, today.month, 1) - timedelta(days=1)).isoformat()
+        recent = (date.fromisoformat(asof) - timedelta(days=550)).isoformat()
+        latest = lambda concepts, **kw: _pit_latest_value(gaap, concepts, asof, since=recent, **kw) or 0.0
+        by_year = {k: _pit_annual_series(gaap, c, asof) for k, c in (
+            ("sales", _SEC_REVENUE_CONCEPTS), ("profit", _OPERATING_CONCEPTS),
+            ("net", _SEC_NETINCOME_CONCEPTS), ("equity", _EQUITY_CONCEPTS))}
+        years = sorted((y for y, v in by_year["sales"].items() if v and v > 0), reverse=True)[:6]
+        shares = _pit_shares(gaap, dei, asof)
+        if len(years) < 2 or not shares:
             continue
-        capex = _pit_latest_value(facts_gaap, _FCF_CAPEX_CONCEPTS, asof_iso, forms=("10-K",)) or 0
-        # CapEx is reported as a positive payment; subtract.
-        fcf = ocf - abs(capex)
-        if fcf <= 0:
+        shares *= _splits_since(t, asof)
+        sales = [by_year["sales"][y] for y in years]
+        margins = [by_year["profit"][y] / by_year["sales"][y] for y in years if y in by_year["profit"]]
+        returns = [by_year["net"][y] / by_year["equity"][y] for y in years
+                   if y in by_year["net"] and by_year["equity"].get(y, 0) > 0]
+        past = [p["price"] for p in all_prices if p["date"] <= asof]
+        # Some companies file long-term debt with this year's share in it, some
+        # without. Take whichever adds up to more, never both.
+        debt = max(latest(("LongTermDebt",)), latest(("LongTermDebtNoncurrent",)) + latest(_SHORT_DEBT_CONCEPTS))
+        engine = _run_engine({
+            "price": past[-1] if past else None, "shares": shares,
+            "sector": sector or "", "industry": industry or "",
+            "revenue": sales[0], "revenue_history": sales, "revenue_growth": sales[0] / sales[1] - 1,
+            "operating_margin": margins[0] if margins else None, "margin_history": margins,
+            "roe": returns[0] if returns else None, "roe_history": returns,
+            "cash": latest(_CASH_CONCEPTS) + latest(_SHORT_INVESTMENT_CONCEPTS) + latest(_INVESTMENT_CONCEPTS),
+            "debt": debt,
+            "book_equity": latest(_EQUITY_CONCEPTS), "goodwill": latest(("Goodwill",)),
+            "free_cash_flow": latest(_FCF_OCF_CONCEPTS, forms=("10-K",)) - abs(latest(_FCF_CAPEX_CONCEPTS, forms=("10-K",))),
+            "payout_ratio": safe(info.get("payoutRatio")),
+            "beta": beta, "risk_free": risk_free,
+        })
+        if not engine or not engine.get("ok"):
             continue
+        low, high = _round_range(engine["low"], engine["high"])
+        iv_points.append({"date": asof, "iv": round(engine["value"], 2), "low": low, "high": high,
+                          "growth_used": round(engine["assumptions"]["growth"] * 100, 2)})
 
-        # Shares outstanding as-of asof.
-        shares = _pit_shares(facts_gaap, facts_dei, asof_iso)
-        if not shares or shares <= 0:
-            continue
-
-        # Net debt as-of asof (both LTD and short-term where available).
-        ltd  = _pit_latest_value(facts_gaap, _DEBT_CONCEPTS, asof_iso) or 0
-        std  = _pit_latest_value(facts_gaap, _SHORT_DEBT_CONCEPTS, asof_iso) or 0
-        cash = _pit_latest_value(facts_gaap, _CASH_CONCEPTS, asof_iso) or 0
-        net_debt = (ltd + std) - cash
-
-        # Growth: point-in-time 3yr revenue CAGR, capped by sector guardrails.
-        # Falls back to industry mid-cycle proxy when history is too short.
-        cagr = _trailing_cagr_at(
-            {y: v for y, v in rev_annual_full.items() if int(y) <= asof.year},
-            asof_year=asof.year,
-            lookback=3,
-        )
-        if cagr is None:
-            s1 = ind_params["max_s1"] * 0.65
-        else:
-            s1 = max(0.0, min(cagr, ind_params["max_s1"]))
-        s2 = max(min(s1 * 0.55, ind_params["max_s1"] * 0.55), 0.02)
-        tg = min(ind_params["max_tg"], max(s2 - 0.005, 0.005))
-        wacc = max(ind_params["min_wacc"] + 0.005, tg + ind_params["wacc_spread"])
-
-        # Replay DCF with these point-in-time inputs.
-        try:
-            iv, _proj, _ev, _eq, _pvt = run_dcf_single(
-                base_fcf=fcf,
-                s1=s1, s2=s2, tg=tg, wacc=wacc,
-                yrs=10,
-                info={"sharesOutstanding": shares},
-                fx_rate=1.0,                 # USD-denominated EDGAR data
-                net_debt_override=net_debt,
-            )
-        except Exception:
-            iv = None
-
-        if iv and iv > 0:
-            iv_points.append({
-                "date":         asof_iso,
-                "iv":           round(float(iv), 2),
-                "fcf":          round(float(fcf), 0),
-                "growth_used":  round(float(s1) * 100, 2),
-                "cagr_at_date": round(float(cagr) * 100, 2) if cagr is not None else None,
-            })
-
-    if not iv_points:
-        _VALUATION_HISTORY_CACHE[t] = (time.time(), None)
-        return None
-
-    price_points = _get_monthly_price_history(t, years=5)
-
-    payload = {
-        "ticker":       t,
-        "currency":     "USD",
-        "iv_points":    iv_points,
-        "price_points": price_points,
-        "method":       "edgar_pit_dcf_v1",
-    }
+    payload = None
+    if iv_points:
+        price_points = [p for p in all_prices if p["date"] >= iv_points[0]["date"][:7]]
+        payload = {"ticker": t, "currency": "USD", "iv_points": iv_points,
+                   "price_points": price_points, "method": f"valus_{valuation.MODEL_VERSION}_as_filed"}
     _VALUATION_HISTORY_CACHE[t] = (time.time(), payload)
     return payload
 
 
-def _get_revenue_history(income_stmt):
-    """Annual revenue series, most recent first. Up to ~10 years if available."""
-    if income_stmt is None or getattr(income_stmt, "empty", True):
-        return []
-    for key in ("Total Revenue", "TotalRevenue"):
-        if key in income_stmt.index:
-            row = income_stmt.loc[key].dropna()
-            return [float(v) for v in row.values if v is not None and not pd.isna(v)]
-    return []
-
-
-def _get_earnings_history(income_stmt):
-    """Annual net income series, most recent first."""
-    if income_stmt is None or getattr(income_stmt, "empty", True):
-        return []
-    for key in ("Net Income", "NetIncome", "Net Income Common Stockholders"):
-        if key in income_stmt.index:
-            row = income_stmt.loc[key].dropna()
-            return [float(v) for v in row.values if v is not None and not pd.isna(v)]
-    return []
-
-
-def _series_cagr(values):
-    """CAGR from a series ordered most-recent-first. Needs ≥3 positive points."""
-    pos = [v for v in values if v and v > 0]
-    if len(pos) < 3:
-        return None
-    n = len(pos) - 1
-    try:
-        return (pos[0] / pos[-1]) ** (1 / n) - 1
-    except Exception:
-        return None
-
-
-def _is_volatile(values, cv_threshold=1.0):
-    """Coefficient of variation on year-over-year growth > threshold → volatile."""
-    pos = [v for v in values if v and v > 0]
-    if len(pos) < 4:
-        return True
-    growths = [(pos[i] - pos[i + 1]) / pos[i + 1] for i in range(len(pos) - 1)]
-    mean = sum(growths) / len(growths)
-    if abs(mean) < 1e-6:
-        return False
-    var = sum((g - mean) ** 2 for g in growths) / len(growths)
-    return (var ** 0.5) / abs(mean) > cv_threshold
-
-
-def _get_finviz_5y_growth(ticker):
-    """
-    Scrape Finviz 'EPS next 5Y' estimate. Returns float (e.g. 0.18) or None.
-    Cached for 6h; failures cached as None to avoid repeated 5s timeouts.
-    """
-    if not ticker:
-        return None
-    t = ticker.upper().strip()
-    cached = _FINVIZ_GROWTH_CACHE.get(t)
-    if cached and (time.time() - cached[0]) < _FINVIZ_GROWTH_CACHE_TTL:
-        return cached[1]
-    growth = None
-    try:
-        r = requests.get(
-            f"https://finviz.com/quote.ashx?t={t}",
-            headers={"User-Agent": "Mozilla/5.0 (compatible; VALUS/1.0)"},
-            timeout=5,
-        )
-        if r.status_code == 200:
-            # Finviz snapshot table: "EPS next 5Y" cell followed by <b>NN.NN%</b>
-            m = re.search(
-                r"EPS next 5Y[^<]*</td>\s*<td[^>]*>\s*<b>\s*(-?[\d.]+)\s*%",
-                r.text,
-            )
-            if m:
-                v = float(m.group(1)) / 100
-                if -0.5 < v < 1.0:        # sanity: -50% .. +100%
-                    growth = v
-    except Exception:
-        growth = None
-    _FINVIZ_GROWTH_CACHE[t] = (time.time(), growth)
-    return growth
-
-
-def compute_blended_growth(stock, info, fcf_series, income_stmt,
-                           ind_params, ticker):
-    """
-    Blend historical, analyst, and Finviz signals into Stage-1, Stage-2, and
-    terminal growth rates. Falls back to industry proxy when data is sparse
-    or volatile.
-
-    Returns dict:
-      {
-        "s1": float, "s2": float, "tg": float,
-        "source": str, "confidence": "high"|"medium"|"low",
-        "fellback_to_industry": bool,
-        "components": { ... raw signals ... },
-      }
-    """
-    rev = _get_revenue_history(income_stmt)
-    eps = _get_earnings_history(income_stmt)
-
-    # Long-history extension: yfinance free tier returns ~4 years of annual
-    # data; stockanalysis.com serves ~10y free with no API-key throttle.
-    # Prefer it when it gives a strictly longer series, falling back
-    # silently to yfinance when the scrape fails or returns nothing.
-    av = _get_long_income_history(ticker)
-    if av:
-        if av.get("revenue") and len(av["revenue"]) > len(rev):
-            rev = av["revenue"]
-        if av.get("net_income") and len(av["net_income"]) > len(eps):
-            eps = av["net_income"]
-
-    rev_cagr = _series_cagr(rev)
-    fcf_cagr = _series_cagr(fcf_series or [])
-    eps_cagr = _series_cagr(eps)
-
-    hist_signals = [c for c in (rev_cagr, fcf_cagr, eps_cagr) if c is not None]
-    hist_growth = sum(hist_signals) / len(hist_signals) if hist_signals else None
-
-    # Next-2y analyst earnings estimate (average +1y and +2y when both exist)
-    analyst_growth = None
-    try:
-        ee = stock.earnings_estimate
-        if ee is not None and not ee.empty:
-            vals = []
-            for k in ("+1y", "+2y"):
-                if k in ee.index:
-                    v = safe(ee.loc[k, "growth"])
-                    if v is not None and -0.5 < v < 1.0:
-                        vals.append(float(v))
-            if vals:
-                analyst_growth = sum(vals) / len(vals)
-    except Exception:
-        pass
-
-    finviz_growth = _get_finviz_5y_growth(ticker)
-
-    components = {
-        "hist_revenue_cagr": rev_cagr,
-        "hist_fcf_cagr":     fcf_cagr,
-        "hist_eps_cagr":     eps_cagr,
-        "analyst_2y_avg":    analyst_growth,
-        "finviz_5y_eps":     finviz_growth,
-        "revenue_years":     len(rev),
-        "earnings_years":    len(eps),
-        "fcf_years":         len(fcf_series or []),
-        "long_history_used": bool(av),
-    }
-
-    # Industry proxy: 70% of the sector's max_s1 ceiling represents a
-    # mid-cycle "average mature company in this industry" growth rate.
-    industry_proxy = ind_params["max_s1"] * 0.70
-
-    # Sparseness/volatility detection, if both rev and fcf history are
-    # too short or whipsawing, and we have no forward signals, fall back.
-    rev_ok = len(rev) >= 3 and not _is_volatile(rev)
-    fcf_ok = len(fcf_series or []) >= 3 and not _is_volatile(fcf_series or [])
-    forward_ok = (analyst_growth is not None) or (finviz_growth is not None)
-    must_fall_back = (not rev_ok) and (not fcf_ok) and (not forward_ok)
-
-    if must_fall_back:
-        s1 = industry_proxy
-        source = "Industry proxy (sparse / volatile data)"
-        confidence = "low"
-        fellback = True
-    else:
-        # Stage 1 weighted blend: analyst > Finviz > historical.
-        # Re-normalises across whichever signals are available.
-        weights, values = [], []
-        if analyst_growth is not None:
-            weights.append(0.50); values.append(analyst_growth)
-        if finviz_growth is not None:
-            weights.append(0.30); values.append(finviz_growth)
-        if hist_growth is not None:
-            weights.append(0.20); values.append(hist_growth)
-        if not values:
-            s1 = industry_proxy
-            source = "Industry proxy"
-            confidence = "low"
-            fellback = True
-        else:
-            s1 = sum(v * w for v, w in zip(values, weights)) / sum(weights)
-            source = "Blended (analyst · Finviz · historical)"
-            confidence = "high" if len(values) == 3 else "medium" if len(values) == 2 else "low"
-            fellback = False
-
-    # Cap Stage 1 at industry ceiling, floor at 0.
-    s1 = max(min(s1, ind_params["max_s1"]), 0.0)
-
-    # Stage 2 (years 6-10): mean-reversion. Weighted toward historical CAGR
-    # and a mature-industry rate, with a small Finviz contribution if present.
-    s2_pairs = []
-    if hist_growth is not None:
-        s2_pairs.append((hist_growth, 0.55))
-    if finviz_growth is not None:
-        s2_pairs.append((finviz_growth * 0.7, 0.25))   # discount: years 6-10 is past Finviz horizon
-    s2_pairs.append((industry_proxy * 0.5, 0.20))      # mature-rate anchor
-    s2 = sum(v * w for v, w in s2_pairs) / sum(w for _, w in s2_pairs)
-    # Cap Stage 2 at 65% of industry max_s1 (matches existing convention),
-    # floor at 2%, and at 55% of Stage 1.
-    #
-    # That last cap used to be Stage 1 itself, which defeated the mean
-    # reversion this block exists to apply: whenever the blend above came out
-    # at or above Stage 1, s2 was pinned to s1 and the model grew cash flow at
-    # one flat rate for ten straight years.  It fires on exactly the companies
-    # where it does the most damage -- JNJ's 10-year EPS CAGR of 21.9% and
-    # revenue CAGR of 20.4% drag the blend above its 11.26% Stage 1, so JNJ
-    # was compounding 11.26% through year ten with no decay at all.
-    #
-    # 55% is the ratio the fallback path a few hundred lines up already uses
-    # for the same purpose, so this is the existing convention rather than a
-    # new one.
-    s2 = max(min(s2, ind_params["max_s1"] * 0.65, s1 * 0.55), 0.02)
-
-    # Terminal growth: soft-cap at min(industry max_tg, 6%); hard-cap at 8%;
-    # always strictly below Stage 2.
-    tg_cap_soft = min(ind_params["max_tg"], 0.06)
-    tg_cap_hard = 0.08
-    tg = min(tg_cap_soft, tg_cap_hard)
-    tg = min(tg, max(s2 - 0.005, 0.005))
-
-    return {
-        "s1": s1, "s2": s2, "tg": tg,
-        "source": source,
-        "confidence": confidence,
-        "fellback_to_industry": fellback,
-        "components": components,
-    }
-
-
-# ── Comparables-Based Profitability Model ────────────────────────────────────
-# For early-stage / volatile-margin companies (e.g. Cava, Toast, Reddit) the
-# DCF base FCF is misleading because the company is choosing growth over
-# profit. This model picks 2-3 mature peers (e.g. Cava → Chipotle), pulls
-# their operating margins, assigns a probability the target reaches those
-# margins, and produces a probability-weighted base FCF.
+# ── Mature peers ─────────────────────────────────────────────────────────────
+# A company that is not solidly profitable yet has no margin history worth
+# extending. For well-known cases the model aims part of the way to what these
+# grown-up competitors earn (see valuation._estimate_margin).
 #
-# Curated peer map. Auto-discovery from sector+industry is unreliable
-# (yfinance peer lists are noisy and often include unrelated names), so
-# we curate the obvious analogues and gracefully no-op for everything else.
+# Curated by hand: yfinance's own peer lists are noisy and often unrelated.
 COMPARABLES_MAP = {
     # Restaurants, fast-casual / QSR / coffee
     "CAVA":  ["CMG", "SHAK", "QSR"],
@@ -6130,7 +3936,7 @@ def _mos_unreliable(mos, iv_confidence, ticker):
 
 def _diagnose_low_confidence(info, ticker, mos, intrinsic_value, price):
     """
-    Triage the three most common causes of an extreme |MoS| > 100% reading.
+    Triage the common data faults behind an extreme |MoS| > 100% reading.
     Returns list of {"factor": str, "message": str} (possibly empty).
     """
     flags = []
@@ -6152,34 +3958,7 @@ def _diagnose_low_confidence(info, ticker, mos, intrinsic_value, price):
             ),
         })
 
-    # 2) Forward-earnings spike, analyst +1y EPS growth above 50% almost
-    # always means a base-rate-warped forecast (post-pandemic recovery, AI
-    # revenue ramp). The Stage-1 cap will already trim it, but the signal
-    # is usually unreliable on its own and skews the IV.
-    earnings_growth = safe(info.get("earningsGrowth"))
-    forward_eps     = safe(info.get("forwardEps"))
-    trailing_eps    = safe(info.get("trailingEps"))
-    if earnings_growth is not None and earnings_growth > 0.50:
-        flags.append({
-            "factor": "forward_earnings_spike",
-            "message": (
-                f"Analysts are forecasting {earnings_growth*100:.0f}% earnings growth, "
-                f"which inflates Stage-1 growth assumptions. The IV may be over-reactive "
-                f"to a temporary base-rate distortion."
-            ),
-        })
-    elif (forward_eps is not None and trailing_eps is not None and
-          trailing_eps > 0 and forward_eps / trailing_eps > 1.50):
-        flags.append({
-            "factor": "forward_earnings_spike",
-            "message": (
-                f"Forward EPS (${forward_eps:.2f}) is {forward_eps/trailing_eps:.1f}× "
-                f"trailing EPS (${trailing_eps:.2f}). The forward number may be a "
-                f"non-recurring spike that distorts IV."
-            ),
-        })
-
-    # 3) Stale price, currentPrice diverging materially from previousClose,
+    # 2) Stale price, currentPrice diverging materially from previousClose,
     # or the regular session marker being stuck on a past close, suggests
     # a quote feed problem rather than a real mispricing.
     cur_price = safe(info.get("currentPrice"))
@@ -6212,46 +3991,6 @@ def _diagnose_low_confidence(info, ticker, mos, intrinsic_value, price):
     return flags
 
 
-def _company_age_years(info, stock=None):
-    """
-    Years since IPO. Tries (in order): firstTradeDateEpochUtc (seconds),
-    firstTradeDateMilliseconds, firstTradeDate, then earliest price-history
-    date from stock.history(period='max'). Returns float or None.
-    """
-    if not info:
-        info = {}
-    # Yahoo sometimes returns this in seconds, sometimes milliseconds, # detect by magnitude (anything > year 3000 in seconds is ms).
-    for key in ("firstTradeDateEpochUtc", "firstTradeDate"):
-        v = info.get(key)
-        if v:
-            try:
-                v = float(v)
-                if v > 4e10:        # ms epoch
-                    v = v / 1000.0
-                if v > 0:
-                    return max(0.0, (time.time() - v) / (365.25 * 86400))
-            except Exception:
-                pass
-    v = info.get("firstTradeDateMilliseconds")
-    if v:
-        try:
-            return max(0.0, (time.time() - float(v) / 1000.0) / (365.25 * 86400))
-        except Exception:
-            pass
-    # Last-resort fallback: earliest available price bar.
-    if stock is not None:
-        try:
-            h = stock.history(period="max", interval="1mo")
-            if h is not None and not h.empty:
-                first = h.index[0]
-                first_ts = first.timestamp() if hasattr(first, "timestamp") else None
-                if first_ts:
-                    return max(0.0, (time.time() - float(first_ts)) / (365.25 * 86400))
-        except Exception:
-            pass
-    return None
-
-
 def _get_peer_operating_margin(peer_ticker):
     """
     Operating margin (EBIT/Revenue) for a peer. Cached 6h. Returns float or
@@ -6276,332 +4015,18 @@ def _get_peer_operating_margin(peer_ticker):
     return margin
 
 
-def _attainment_probability(age_years, rev_growth, current_op_margin,
-                             peer_op_margin):
-    """
-    Probability the target company reaches the peer-average operating margin.
-    Heuristic, calibrated for fast-growing companies that haven't yet
-    optimised for profit. Returns float in [0.25, 0.85].
-
-    Inputs (any may be None):
-      age_years, years since IPO
-      rev_growth, TTM revenue growth (decimal, e.g. 0.32)
-      current_op_margin, TTM operating margin
-      peer_op_margin, peer-average operating margin (target)
-    """
-    p = 0.55  # base rate
-
-    # Growth signal: dominant category leaders (>30% growth) more likely to
-    # achieve scale economics; moderate growth (>15%) is also a positive.
-    if rev_growth is not None:
-        if rev_growth > 0.30:
-            p += 0.10
-        elif rev_growth > 0.15:
-            p += 0.05
-        elif rev_growth < 0.05:
-            p -= 0.10
-
-    # Current margin trajectory: already-positive margin is the strongest
-    # leading indicator that the unit economics scale.
-    if current_op_margin is not None:
-        if current_op_margin > 0:
-            p += 0.10
-        if current_op_margin < -0.05:
-            p -= 0.10
-
-    # Maturity: very young companies (< 5y) have wider outcome distributions.
-    if age_years is not None:
-        if age_years < 3:
-            p -= 0.10
-        elif age_years < 5:
-            p -= 0.05
-        elif age_years > 8:
-            p += 0.05
-
-    # Margin gap: if the current margin is already close to peers, attainment
-    # is essentially priced in; if the gap is huge, skepticism.
-    if current_op_margin is not None and peer_op_margin is not None:
-        gap = peer_op_margin - current_op_margin
-        if gap < 0.02:
-            p += 0.10
-        elif gap > 0.20:
-            p -= 0.10
-
-    return max(0.25, min(0.85, p))
-
-
-def compute_comparables_model(stock, info, ticker, base_fcf, tax_rate, fx_rate):
-    """
-    Probability-weighted FCF for early-stage / volatile-margin companies.
-
-    Returns dict (always, caller checks `used`):
-      {
-        "used":              bool,
-        "reason":            str,        # why triggered or skipped
-        "peers":             [tickers],
-        "peer_margins":      {ticker: margin},
-        "peer_avg_margin":   float,
-        "current_margin":    float | None,
-        "age_years":         float | None,
-        "p_attain":          float,
-        "current_base_fcf":  float,
-        "peer_implied_fcf":  float,
-        "weighted_base_fcf": float,
-      }
-    """
-    out = {
-        "used":              False,
-        "reason":            "",
-        "peers":             [],
-        "peer_margins":      {},
-        "peer_avg_margin":   None,
-        "current_margin":    None,
-        "age_years":         None,
-        "p_attain":          None,
-        "current_base_fcf":  base_fcf,
-        "peer_implied_fcf":  None,
-        "weighted_base_fcf": base_fcf,
-    }
-
-    if not ticker:
-        out["reason"] = "no ticker"
-        return out
-
-    age   = _company_age_years(info, stock)
-    op_m  = safe(info.get("operatingMargins"))
-    rev_g = safe(info.get("revenueGrowth"))
-    out["age_years"]      = age
-    out["current_margin"] = op_m
-
-    # Trigger conditions: < 10y old, OR currently choosing growth over profit
-    # (negative/low operating margin combined with strong revenue growth).
-    young     = age is not None and age < 10
-    grow_over_profit = (
-        op_m is not None and rev_g is not None and
-        op_m < 0.05 and rev_g > 0.15
-    )
-    if not (young or grow_over_profit):
-        out["reason"] = "mature with positive margins, comparables not needed"
-        return out
-
-    peers = COMPARABLES_MAP.get(ticker.upper())
+def _mature_peer_margin(ticker, info):
+    """Average operating margin of a young or barely profitable company's grown-up
+    competitors. None when the company is already solidly profitable, or when
+    nobody has picked peers for it."""
+    margin, growth = safe(info.get("operatingMargins")), safe(info.get("revenueGrowth"))
+    if margin is None or (margin >= 0.02 and not (margin < 0.08 and (growth or 0) > 0.15)):
+        return None
+    peers = COMPARABLES_MAP.get((ticker or "").upper())
     if not peers:
-        out["reason"] = f"no curated comparables map entry for {ticker}"
-        return out
-
-    margins = {}
-    for p in peers:
-        m = _get_peer_operating_margin(p)
-        if m is not None:
-            margins[p] = m
-
-    if len(margins) < 1:
-        out["reason"] = "could not fetch peer margins"
-        out["peers"] = peers
-        return out
-
-    avg_margin = sum(margins.values()) / len(margins)
-    out["peers"]            = peers
-    out["peer_margins"]     = margins
-    out["peer_avg_margin"]  = avg_margin
-
-    p_attain = _attainment_probability(age, rev_g, op_m, avg_margin)
-    out["p_attain"] = p_attain
-
-    # Peer-implied FCF: revenue × peer-avg EBIT margin × (1 − tax).
-    rev_ttm = safe(info.get("totalRevenue"))
-    if not rev_ttm or rev_ttm <= 0:
-        out["reason"] = "missing revenue, cannot compute peer-implied FCF"
-        return out
-    rev_ttm = float(rev_ttm) * fx_rate
-    peer_implied_fcf = rev_ttm * avg_margin * (1 - tax_rate)
-    out["peer_implied_fcf"] = peer_implied_fcf
-
-    # Probability-weighted base FCF: weighted between today's reality and the
-    # peer-implied steady-state. Floors current FCF at 0 so a temporarily
-    # negative print doesn't make the weighted base fall below the
-    # peer-implied path. Only applies if peer-implied is materially higher.
-    current_floor = max(base_fcf or 0, 0.0)
-    weighted = p_attain * peer_implied_fcf + (1 - p_attain) * current_floor
-
-    if weighted <= (base_fcf or 0):
-        out["reason"] = "peer-implied FCF below current, model would lower IV, skipping"
-        return out
-
-    out["used"]              = True
-    out["reason"]            = (
-        f"{ticker} flagged as {'<10y old' if young else 'growth-over-profit'}; "
-        f"peers={list(margins.keys())} avg margin={avg_margin*100:.1f}% · "
-        f"P(attain)={p_attain*100:.0f}%"
-    )
-    out["weighted_base_fcf"] = weighted
-    return out
-
-
-def get_forward_growth(stock, info, fcf_series):
-    """
-    Best available forward FCF/earnings growth for Stage 1.
-    Priority: analyst +1y EPS → analyst trend → earnings growth (bounded) →
-              conservative historical FCF CAGR (min of 3yr and 5yr) → revenue proxy.
-    Returns (rate, source_label).
-
-    Caps:
-      • Analyst estimates: 35% max  (50% was too aggressive for high-growth outliers)
-      • Historical CAGR:   20% max  (beyond this, mean-reversion is almost certain)
-      • Revenue proxy:     25% max, discounted to 75% of revenue growth
-    """
-    # 1. Analyst earnings estimate growth for next fiscal year
-    try:
-        ee = stock.earnings_estimate
-        if ee is not None and not ee.empty and '+1y' in ee.index:
-            v = safe(ee.loc['+1y', 'growth'])
-            if v is not None and 0.02 < v < 0.35:          # was 0.50, too permissive
-                return float(v), "Analyst EPS est. (+1y)"
-    except Exception:
-        pass
-
-    # 2. Growth estimates dataframe, use stockTrend only, not indexTrend
-    # (indexTrend reflects the sector/index benchmark, not the individual company)
-    try:
-        ge = stock.growth_estimates
-        if ge is not None and not ge.empty and '+1y' in ge.index:
-            for col in ["stockTrend", "stock"]:
-                if col in ge.columns:
-                    v = safe(ge.loc['+1y', col])
-                    if v is not None and 0.02 < v < 0.35:  # was 0.50
-                        return float(v), "Analyst consensus (+1y)"
-    except Exception:
-        pass
-
-    # 3. Trailing earnings growth (YoY), bounded conservatively
-    # Cap at 25%: a single-year spike in earnings is not a sustainable run-rate
-    ag = safe(info.get("earningsGrowth"))
-    if ag is not None and 0.02 < ag < 0.25:
-        return float(ag), "Trailing EPS growth (YoY)"
-
-    # 4. Conservative historical FCF CAGR, take the LOWER of 3-year and 5-year CAGR
-    # so that a recent strong year doesn't inflate the long-run projection.
-    positives = [f for f in fcf_series if f > 0]
-    if len(positives) >= 3:
-        cagr_candidates = []
-        # 3-year CAGR (if enough data)
-        if len(positives) >= 3:
-            hg3 = (positives[0] / positives[2]) ** (1 / 2) - 1
-            cagr_candidates.append(hg3)
-        # 5-year CAGR (if enough data)
-        if len(positives) >= 5:
-            hg5 = (positives[0] / positives[4]) ** (1 / 4) - 1
-            cagr_candidates.append(hg5)
-        # Use minimum to be conservative; cap at 20%, floor at 2%
-        hg = min(cagr_candidates)
-        hg = min(max(hg, 0.02), 0.20)
-        label = "Historical FCF CAGR (3yr)" if len(cagr_candidates) == 1 else "Historical FCF CAGR (min 3yr/5yr)"
-        return hg, label
-
-    # 5. Revenue growth proxy, discount to 75% (FCF grows slower than revenue when
-    # margins are compressing), cap at 25%
-    rev_g = safe(info.get("revenueGrowth"))
-    if rev_g and 0.02 < rev_g < 0.40:
-        return float(min(rev_g * 0.75, 0.25)), "Revenue growth proxy"
-
-    return 0.06, "Default (6%)"     # lowered from 7%, more conservative baseline
-
-
-# ── Sector / P/E context ───────────────────────────────────────────────────────
-
-def get_dcf_notes(sector, industry, pe, fcf_available):
-    """Return list of contextual notes about valuation reliability."""
-    notes = []
-    s = (sector or "").lower()
-    ind = (industry or "").lower()
-
-    # Sector-specific DCF reliability
-    # Payment networks (credit service / payment network / payment processing) are
-    # asset-light, fee-based businesses, the banking interest-cost warning does NOT apply.
-    _is_payment_net = any(x in ind for x in ["credit service", "payment network", "payment processing"])
-    if not _is_payment_net and (
-        any(x in s for x in ["financial", "bank"]) or
-        any(x in ind for x in ["bank", "saving", "thrift"])
-    ):
-        notes.append({
-            "type": "warn",
-            "text": "Financials: Interest is a core operating cost, so FCF-based DCF overstates earnings power. "
-                    "P/B ratio and ROE are the primary valuation benchmarks for banks."
-        })
-    elif "insurance" in s or "insurance" in ind:
-        notes.append({
-            "type": "warn",
-            "text": "Insurance: Float-driven business model; FCF is not comparable to industrial companies. "
-                    "P/B, combined ratio, and ROE are more appropriate."
-        })
-    elif "real estate" in s or "reit" in ind:
-        notes.append({
-            "type": "warn",
-            "text": "REIT: GAAP earnings are depressed by non-cash depreciation. "
-                    "Funds From Operations (FFO) and AFFO are the standard valuation metrics, not FCF or EPS."
-        })
-    elif "utilities" in s:
-        notes.append({
-            "type": "info",
-            "text": "Utilities: Regulated rate-of-return constrains growth. Terminal growth of 2-2.5% is typical. "
-                    "EV/EBITDA and dividend yield are widely used alongside DCF."
-        })
-    elif "energy" in s:
-        notes.append({
-            "type": "info",
-            "text": "Energy: FCF is highly cyclical with commodity prices. "
-                    "Consider EV/EBITDA on normalized (through-cycle) earnings rather than spot FCF."
-        })
-    elif "retail" in ind or "specialty retail" in ind or ("consumer" in s and "cycl" in s):
-        notes.append({
-            "type": "info",
-            "text": "Retail / Consumer Cyclical: DCF quality depends heavily on inventory efficiency "
-                    "and leverage discipline. Cross-check Inventory Turnover and Debt/Equity ratios "
-                    "in the Financial Health card."
-        })
-    elif "industrial" in s or "aerospace" in ind or "machinery" in ind:
-        notes.append({
-            "type": "info",
-            "text": "Industrials: Capital-intensive, cyclical cash flows. "
-                    "Verify Debt/Equity and CapEx intensity. "
-                    "EV/EBITDA is widely used alongside DCF for cycle-normalized valuation."
-        })
-    elif "biotechnology" in ind or ("health" in s and "drug" in ind):
-        notes.append({
-            "type": "info",
-            "text": "Biotech / Pharma: Pipeline binary risk and R&D burn make DCF sensitive to assumptions. "
-                    "Probability-weighted NPV models are used by professionals."
-        })
-
-    # P/E quality note
-    if pe is not None:
-        if pe < 0:
-            notes.append({
-                "type": "warn",
-                "text": "Negative P/E: Company is currently loss-making. "
-                        "P/E is not meaningful, use EV/Revenue or EV/EBITDA."
-            })
-        elif pe > 80:
-            notes.append({
-                "type": "info",
-                "text": f"Elevated P/E ({pe:.0f}x): May reflect high growth expectations, one-time charges "
-                        "depressing earnings, or speculative premium. Cross-check with EV/EBITDA and PEG."
-            })
-        elif pe > 40:
-            notes.append({
-                "type": "info",
-                "text": f"High P/E ({pe:.0f}x): Priced for above-average growth. "
-                        "Verify with forward P/E and PEG to assess whether growth justifies the multiple."
-            })
-
-    if not fcf_available:
-        notes.append({
-            "type": "warn",
-            "text": "Negative or missing FCF: DCF not computed. "
-                    "Review operating cash flow trend and capital intensity before investing."
-        })
-
-    return notes
+        return None
+    margins = [m for m in map(_get_peer_operating_margin, peers) if m is not None]
+    return sum(margins) / len(margins) if margins else None
 
 
 # ── Financial statement label mapping ─────────────────────────────────────────
@@ -6799,6 +4224,9 @@ from flask_limiter.errors import RateLimitExceeded
 
 @app.errorhandler(RateLimitExceeded)
 def handle_rate_limit(e):
+    if agent_access.is_agent_path(request.path):
+        return jsonify({"error": "too_many_requests",
+                        "message": "Too many requests in a short time. Wait a minute and try again."}), 429
     return jsonify({
         "error": "rate_limited",
         "message": "You've hit the free limit. Sign in to get more free lookups and unlock full access.",
@@ -6811,39 +4239,38 @@ def index():
     return render_template("index.html")
 
 
+# AI assistants fetch pages for a person who is asking about a stock right now,
+# and AI search sends readers back, so both are welcome on everything public.
+# Common Crawl and Bytespider only copy the web in bulk and stay out.
+_AI_AGENTS = (
+    "GPTBot", "OAI-SearchBot", "ChatGPT-User", "ClaudeBot", "Claude-User", "Claude-SearchBot",
+    "Google-Extended", "GoogleOther", "PerplexityBot", "Perplexity-User", "Meta-ExternalAgent",
+    "Meta-ExternalFetcher", "Applebot-Extended", "Amazonbot", "DuckAssistBot", "MistralAI-User",
+)
+_BULK_SCRAPERS = ("CCBot", "Bytespider")
+
+
 @app.route("/robots.txt")
 def robots_txt():
-    base = (request.url_root or "/").rstrip("/")
+    # The page's own JSON is kept from everyone: crawling it would spend data
+    # lookups on nobody. /api/v1/ is the one made for programs.
+    rules = "Allow: /api/v1/\nDisallow: /api/\nAllow: /\n\n"
     body = (
-        "User-agent: GPTBot\nDisallow: /\n\n"
-        "User-agent: ClaudeBot\nDisallow: /\n\n"
-        "User-agent: Google-Extended\nDisallow: /\n\n"
-        "User-agent: CCBot\nDisallow: /\n\n"
-        "User-agent: anthropic-ai\nDisallow: /\n\n"
-        "User-agent: PerplexityBot\nDisallow: /\n\n"
-        "User-agent: Bytespider\nDisallow: /\n\n"
-        "User-agent: Amazonbot\nDisallow: /\n\n"
-        "User-agent: Applebot-Extended\nDisallow: /\n\n"
-        # Default: humans + general search engines welcome, but keep them
-        # out of the JSON APIs so crawler indexing doesn't burn analyze
-        # cycles or duplicate Anthropic/yfinance traffic.
-        "User-agent: *\n"
-        "Allow: /\n"
-        "Disallow: /api/\n\n"
-        f"Sitemap: {base}/sitemap.xml\n"
+        "".join(f"User-agent: {n}\n" for n in _BULK_SCRAPERS) + "Disallow: /\n\n"
+        + "".join(f"User-agent: {n}\n" for n in _AI_AGENTS) + rules
+        + "User-agent: *\n" + rules
+        + f"Sitemap: {_site_url()}/sitemap.xml\n"
+        + f"# For AI agents: {_site_url()}/llms.txt\n"
     )
     return app.response_class(body, mimetype="text/plain")
 
 
 @app.route("/docs")
 def docs():
-    """
-    Public-facing explainer for VALUS, what DCF / FCF / MOS / WACC mean,
-    how to read the verdict tiers, and how the strategic-asset + news
-    layers shape the IV.  No JS dependencies; deliberately readable on
-    any device with no auth required.
-    """
-    return render_template("docs.html")
+    """How to use VALUS from an AI assistant or your own code."""
+    return render_template("docs.html", site=_site_url(), tools=agent_access.TOOLS,
+                           fields=agent_access.FIELDS, daily=AGENT_DAILY_TICKERS,
+                           brk=lambda name: guide.Markup(re.sub(r"([._])", r"\1<wbr>", str(guide.escape(name)))))
 
 
 # ── SEO content pages (server-rendered, indexable) ────────────────────────
@@ -6864,7 +4291,8 @@ def terms():
 
 @app.route("/methodology")
 def methodology():
-    return render_template("methodology.html")
+    return render_template("methodology.html", sections=guide.METHOD, inline=guide.inline,
+                           version=valuation.MODEL_VERSION)
 
 
 @app.route("/stocks")
@@ -6881,75 +4309,42 @@ def stocks_index():
 @app.route("/stocks/<ticker>")
 def stock_page(ticker):
     """
-    Programmatic per-ticker landing page. Server-rendered with unique
-    title, meta description, JSON-LD FinancialProduct schema, and a
-    plain-HTML summary card so Google can index the content without
-    executing JS. Bootstraps users into the SPA via /?t=<ticker>.
+    One company as a plain page: readable without JavaScript, by search engines
+    and by agents. It shows the latest answer already worked out and never makes
+    a visitor (or a crawler walking the whole list) wait for a new one.
     """
     t = (ticker or "").strip().upper()
     if not t or not _VALID_TICKER_RE.match(t):
         return redirect("/stocks", code=302)
+    # Some agents ask for Markdown by name. Browsers never do.
+    if "text/markdown" in (request.headers.get("Accept") or ""):
+        return redirect(f"/stocks/{t.lower()}.md", code=302)
 
-    # Try the warm analyze cache first so we render with real numbers when
-    # available, but never block the page render on a slow yfinance call.
-    company_name = t
-    sector = ""
-    price = None
-    iv = None
-    mos = None
-    tier_label = ""
-    has_valuation = False
+    payload = None
     try:
-        ck = _analyze_cache_key(t, {})
-        entry = _ANALYZE_CACHE.get(ck)
-        if entry is not None:
-            _ts, payload = entry
-            if isinstance(payload, dict):
-                company_name = payload.get("company_name") or t
-                sector       = payload.get("sector") or ""
-                price        = payload.get("current_price")
-                iv           = payload.get("intrinsic_value")
-                mos          = payload.get("margin_of_safety")
-                tier_label   = (payload.get("priced_for") or {}).get("label") or ""
-                has_valuation = price is not None
+        payload = _analyze_cache_get(_analyze_cache_key(t, {}))
     except Exception:
-        pass
-
+        app.logger.exception("stock page cache read failed for %s", t)
+    b = agent_access.brief(payload, _site_url()) if isinstance(payload, dict) and payload.get("ticker") else None
     jsonld = None
-    if has_valuation:
-        try:
-            jsonld = _json_top.dumps({
-                "@context": "https://schema.org",
-                "@type": "FinancialProduct",
-                "name": f"{company_name} ({t}) DCF Valuation",
-                "description": f"Educational DCF intrinsic value estimate and margin of safety for {company_name} ({t}).",
-                "url": f"/stocks/{t.lower()}",
-                "category": "Stock valuation",
-                "provider": {"@type": "Organization", "name": "VALUS"},
-            })
-            # company_name is unsanitised third-party (yfinance) data. json.dumps
-            # does NOT escape < > &, so an embedded "</script>" would break out
-            # of the JSON-LD <script> block (stored XSS). Unicode-escape the
-            # dangerous chars; the result stays valid JSON-LD.
-            jsonld = (jsonld.replace("<", "\\u003c")
-                            .replace(">", "\\u003e")
-                            .replace("&", "\\u0026"))
-        except Exception:
-            jsonld = None
-
-    return render_template(
-        "ticker.html",
-        ticker=t,
-        ticker_lower=t.lower(),
-        company_name=company_name,
-        sector=sector,
-        price=price,
-        iv=iv,
-        mos=mos,
-        tier_label=tier_label,
-        has_valuation=has_valuation,
-        jsonld=jsonld,
-    )
+    if b:
+        jsonld = _json_top.dumps({
+            "@context": "https://schema.org", "@type": "WebPage",
+            "name": f"{b['name']} ({t}) fair value", "description": b["summary"],
+            "url": f"{_site_url()}/stocks/{t.lower()}", "dateModified": b["calculated_at"],
+            "isAccessibleForFree": True,
+            "publisher": {"@type": "Organization", "name": "VALUS", "url": _site_url()},
+            "about": {"@type": "Corporation", "name": b["name"], "tickerSymbol": t},
+        })
+        # company names are third-party text. json.dumps does NOT escape < > &,
+        # so an embedded "</script>" would break out of the block (stored XSS).
+        jsonld = jsonld.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    resp = app.make_response(render_template(
+        "ticker.html", ticker=t, b=b, jsonld=jsonld, when=agent_access._stamp_words((b or {}).get("calculated_at")),
+        money=agent_access._money, whole=agent_access._round_money, gap=agent_access._gap, pct=agent_access._pct))
+    resp.headers["Vary"] = "Accept"
+    resp.headers["Link"] = f'</stocks/{t.lower()}.md>; rel="alternate"; type="text/markdown"'
+    return resp
 
 
 # Educational concept pages, each one is a unique URL Google can rank for.
@@ -6957,52 +4352,51 @@ _LEARN_PAGES = {
     "dcf-valuation": {
         "title": "What Is a DCF Valuation? · VALUS",
         "h1":    "What is a DCF valuation?",
-        "desc":  "A discounted cash flow (DCF) valuation estimates a company's intrinsic value by projecting its future free cash flows and discounting them to today using a required rate of return.",
+        "desc":  "A discounted cash flow (DCF) valuation works out what a company is worth from the cash it should make in future, counted in today's money.",
         "body": [
-            "A discounted cash flow valuation answers a simple question: if I owned this entire business, how much cash would it generate for me over the next decade and beyond, and what is that stream of cash worth in today's dollars?",
-            "The model has three pieces. First, project free cash flow (operating cash flow minus capital expenditure) for ten years, growing at a plausible rate. Second, calculate a terminal value capturing everything beyond year 10 using a perpetuity growth formula. Third, discount every future cash flow back to today using the weighted average cost of capital (WACC), which represents the return investors require to bear the risk of owning the business.",
-            "The total present value, divided by shares outstanding, gives you a per-share intrinsic value. Compare it to the current price to get your margin of safety. If intrinsic value is meaningfully above price, the stock may be undervalued; if it's below, the market is pricing in growth or quality the cash flows don't yet justify.",
-            "DCF models are powerful but sensitive to inputs, small changes in growth or discount rate produce large swings in fair value. That's why VALUS shows you every assumption transparently and lets you adjust them.",
+            "If you owned a whole company, what would you get? The cash left over each year after it has paid its staff, its suppliers, its taxes and whatever it needs to keep growing. A discounted cash flow valuation adds up all of that future cash and asks what it is worth today.",
+            "It has three parts. First, forecast the cash for the next ten years. Second, put a value on everything after that. Third, bring it all back to today's money, because a dollar in ten years is worth less than a dollar now. Divide by the number of shares and you have a value to compare with the price.",
+            "The answer depends on what you assume. A little more growth or a little less risk can move it a lot, so one exact number should make you suspicious. That is why VALUS shows a range, gives a reason for every assumption, and lets you change them.",
         ],
     },
     "intrinsic-value": {
         "title": "What Does Intrinsic Value Mean? · VALUS",
         "h1":    "What does intrinsic value mean?",
-        "desc":  "Intrinsic value is the present value of all the cash a business will generate for its owners over its lifetime, the price a rational investor would pay if they could see the future perfectly.",
+        "desc":  "Intrinsic value is what a company is worth because of the cash it will make, whatever its share price happens to be today.",
         "body": [
-            "Intrinsic value is the price an asset is actually worth based on its underlying fundamentals, what it produces, owns, and earns, independent of where the market happens to price it today. For a stock, intrinsic value is the present value of all future cash the business will generate for its owners.",
-            "Benjamin Graham, the father of value investing, framed intrinsic value as a range rather than a single number. Two careful analysts looking at the same company will produce different intrinsic values because they make different assumptions about growth, margins, and risk. The point isn't to be exactly right; it's to be approximately right and to leave a margin of safety so that being wrong doesn't ruin you.",
-            "VALUS estimates intrinsic value with a 10-year DCF model, then sanity-checks the result against analyst consensus and a reverse-DCF that solves for the implied growth rate the current price requires.",
+            "A share price is what people are paying today. Intrinsic value, also called fair value, is what the company is worth because of what it earns. The two can be far apart for a long time.",
+            "Benjamin Graham, who taught Warren Buffett, treated intrinsic value as a range and not a point. Two careful people can look at the same company and disagree, because they expect different growth, profit or risk. The aim is to be roughly right, and to pay little enough that being wrong does not hurt much.",
+            "VALUS estimates it with a ten-year cash flow model, or from book value for banks, insurers and utilities. It also works backwards from the price, to show how fast the company would have to grow for today's price to be right.",
         ],
     },
     "margin-of-safety": {
         "title": "What Is Margin of Safety? · VALUS",
         "h1":    "What is margin of safety?",
-        "desc":  "Margin of safety is the gap between a stock's intrinsic value and its current market price, the buffer that protects you if your valuation assumptions turn out to be too optimistic.",
+        "desc":  "Margin of safety is the gap between what a stock looks worth and what it costs. It protects you when your estimate turns out to be too hopeful.",
         "body": [
-            "Margin of safety is the difference between what a stock is worth and what it costs, expressed as a percentage. If intrinsic value is $100 and the price is $70, the margin of safety is +30%. If intrinsic value is $100 and the price is $130, the margin of safety is −30%.",
-            "The concept comes from Benjamin Graham, who argued that because all valuation depends on uncertain forecasts, you should only buy when the price is meaningfully below your estimate of fair value. The bigger the discount, the more your investment is protected if the business underperforms or your assumptions were too rosy.",
-            "Different investors require different margins of safety. A diversified index investor needs less buffer; a concentrated value investor buying a single distressed company needs more. VALUS reports the margin of safety on every stock so you can see the cushion at a glance.",
+            "Every estimate of value can be wrong. Margin of safety is the room you leave for that. If a share looks worth $100 and costs $70, you can be wrong by a good deal and still not have paid too much.",
+            "VALUS measures the gap against the price. An estimate of $100 against a price of $80 is 25% above the price. An estimate of $100 against a price of $125 is 20% below it.",
+            "How much room you need depends on how sure you can be. A steady company with a narrow range needs less. A young company losing money needs far more, and its range on VALUS will be wide for the same reason.",
         ],
     },
     "free-cash-flow": {
         "title": "What Is Free Cash Flow? · VALUS",
         "h1":    "What is free cash flow?",
-        "desc":  "Free cash flow is the cash a business generates from operations after paying for the capital expenditure needed to maintain and grow the business, the cash actually available to shareholders.",
+        "desc":  "Free cash flow is the money a company has left after running the business and paying for what it needs to keep going and grow.",
         "body": [
-            "Free cash flow (FCF) is operating cash flow minus capital expenditure. It's the cash the business actually generates for its owners after funding the investments needed to keep operating and growing.",
-            "Why FCF and not earnings? Earnings include non-cash items like depreciation and can be massaged through accounting choices. FCF is harder to fake because it tracks the actual movement of money. Warren Buffett's preferred valuation metric, owner earnings, is a refinement of free cash flow.",
-            "VALUS uses trailing free cash flow as the input to its DCF model, smoothed across multiple years for companies with volatile FCF profiles.",
+            "Free cash flow is the cash a company brings in from its business, minus what it spends on buildings, machines and equipment. It is the money that could go to the owners, pay off debt or be saved.",
+            "Profit and cash are not the same thing. Profit includes estimates, such as how fast equipment wears out. Cash is harder to dress up. But one year of it can mislead too, because a company that is building a lot this year will look poorer than it is.",
+            "So VALUS does not stretch last year's cash into the future. It starts from sales and profit margin, takes off tax and the investment that growth needs, and forecasts the cash from there. Then it checks the first year against what the company really reported.",
         ],
     },
     "wacc": {
-        "title": "What Is WACC? · VALUS",
-        "h1":    "What is WACC (weighted average cost of capital)?",
-        "desc":  "WACC is the blended cost of all the capital a company uses, debt and equity, weighted by how much of each it has on its balance sheet. It's the discount rate used in DCF valuation.",
+        "title": "What Is a Discount Rate (WACC)? · VALUS",
+        "h1":    "What is a discount rate, or WACC?",
+        "desc":  "The discount rate is the yearly return investors should ask for, given the risk. WACC is that rate for a whole company, blending its shareholders and its lenders.",
         "body": [
-            "Weighted average cost of capital is the return investors require to fund a business, blending the cost of debt (after-tax interest) and the cost of equity (typically estimated via the Capital Asset Pricing Model). Each is weighted by its share of the company's total capital.",
-            "WACC is the discount rate in a DCF model, it's how you translate future cash flows into today's dollars. A higher WACC means cash arriving in year 10 is worth less today; a lower WACC means it's worth more. WACC is the single most sensitive lever in any DCF.",
-            "Higher-risk companies (early-stage, leveraged, cyclical) have higher WACCs; mature, predictable businesses have lower ones. VALUS estimates WACC from the company's balance sheet and equity beta, with a sector-typical fallback.",
+            "A dollar in ten years is worth less than a dollar today, partly because you could have invested it and partly because it might never arrive. The discount rate puts a number on that. The riskier the company, the higher the rate, and the less its future cash is worth now.",
+            "Companies are paid for by shareholders and by lenders, who ask for different returns. The weighted average cost of capital, or WACC, blends the two by how much each has put in.",
+            "VALUS starts from the 10-year Treasury yield, adds a return for owning shares, and adds more for companies whose shares swing more than the market. It then blends in the cost of debt. For most companies it lands between 7% and 11%. Of the four assumptions this is often the one that moves the value most, so it is worth trying a point either way.",
         ],
     },
 }
@@ -7023,9 +4417,9 @@ def sitemap():
     DISCOVERY_TICKERS universe of /stocks/<ticker> pages, that's the
     long-tail surface area Google can index.
     """
-    base = (request.url_root or "/").rstrip("/")
+    base = _site_url()
     today = date.today().isoformat()
-    urls = ["/", "/how-it-works", "/methodology", "/docs", "/stocks"]
+    urls = ["/", "/how-it-works", "/methodology", "/docs", "/stocks", "/llms.txt"]
     urls += [f"/learn/{slug}" for slug in _LEARN_PAGES.keys()]
     urls += [f"/stocks/{t.lower()}" for t in sorted(DISCOVERY_TICKERS)]
 
@@ -7336,6 +4730,14 @@ def account_delete():
 #   POST /api/stripe/webhook     → Stripe → us; status updates (signed)
 #   POST /api/subscription/cancel → user cancels at period end
 # Subscription state is stored in KV under valus:plus:{user_sub}.
+
+def _site_url():
+    """This site's address, for links other programs will follow."""
+    url = _origin_url()
+    if (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip() == "https":
+        url = re.sub(r"^http://", "https://", url)
+    return url
+
 
 def _origin_url():
     """Build the public base URL of this deployment for Stripe redirects."""
@@ -7661,12 +5063,8 @@ def subscription_cancel():
         return jsonify({"error": str(e)[:200]}), 500
 
 
-@app.route("/api/search")
-@limiter.limit(limit_light)
-def search():
-    q = request.args.get("q", "").strip()
-    if not q:
-        return jsonify([])
+def _search_symbols(q):
+    """Up to six listed companies or funds whose name or ticker matches."""
     try:
         # Pass the query via params= so requests URL-encodes it. Interpolating
         # raw user input into the query string would let a crafted `q` inject
@@ -7676,19 +5074,21 @@ def search():
             params={"q": q, "quotesCount": 7, "newsCount": 0, "listsCount": 0},
             headers={"User-Agent": "Mozilla/5.0"}, timeout=5,
         )
-        results = []
-        for item in r.json().get("quotes", []):
-            if item.get("quoteType", "") not in ("EQUITY", "ETF"):
-                continue
-            results.append({
-                "symbol":   item.get("symbol", ""),
-                "name":     item.get("longname") or item.get("shortname", ""),
-                "exchange": item.get("exchDisp", ""),
-                "type":     item.get("quoteType", ""),
-            })
-        return jsonify(results[:6])
+        return [{
+            "symbol":   item.get("symbol", ""),
+            "name":     item.get("longname") or item.get("shortname", ""),
+            "exchange": item.get("exchDisp", ""),
+            "type":     item.get("quoteType", ""),
+        } for item in r.json().get("quotes", []) if item.get("quoteType", "") in ("EQUITY", "ETF")][:6]
     except Exception:
-        return jsonify([])
+        return []
+
+
+@app.route("/api/search")
+@limiter.limit(limit_light)
+def search():
+    q = request.args.get("q", "").strip()
+    return jsonify(_search_symbols(q) if q else [])
 
 
 @app.route("/api/history")
@@ -8438,6 +5838,8 @@ def api_compare():
             "industry":        d.get("industry"),
             "price":           d.get("current_price"),
             "iv":              d.get("intrinsic_value"),
+            "iv_range_low":    d.get("iv_range_low"),
+            "iv_range_high":   d.get("iv_range_high"),
             "mos":             d.get("margin_of_safety"),
             "tier":            (d.get("priced_for") or {}).get("tier"),
             "tier_label":      (d.get("priced_for") or {}).get("label"),
@@ -8449,8 +5851,8 @@ def api_compare():
             "peg":             d.get("peg_ratio"),
             "dividend_yield":  d.get("dividend_yield"),
             "fcf_yield":       d.get("fcf_yield"),
-            "roe":             d.get("roe_pct"),
-            "rev_growth":      d.get("revenue_growth_pct"),
+            "roe":             d.get("roe"),
+            "rev_growth":      d.get("revenue_growth"),
             "wacc":            d.get("wacc"),
             "implied_growth":  d.get("implied_growth_pct"),
             "stage1_growth":   d.get("stage1_growth"),
@@ -8573,7 +5975,7 @@ def _ttl_for_ticker(ticker):
         return _market_aware_ttl(_ANALYZE_CACHE_TTL_POPULAR_S)
     return _market_aware_ttl(_ANALYZE_CACHE_TTL_S)
 
-_KEY_PARAMS = ("growth1", "growth2", "terminal", "years")
+_KEY_PARAMS = ("growth", "margin", "discount_rate", "terminal_growth", "growth1", "terminal")
 
 # ?fresh=1 budget: per-user, per-hour.  Deliberately small — the cache TTL is
 # an hour, so this is enough to re-pull a handful of names you are actively
@@ -8621,7 +6023,9 @@ def _analyze_cache_key(ticker, args):
     # longer contains the string anywhere.  Redis is shared across
     # deployments, so redeploying could not clear it either.  The rename
     # should have bumped this and didn't.
-    return f"valus:analyze:v7:{ticker}|{relevant}"
+    #
+    # v8 is the single-model rewrite (valuation.py). Every number changed.
+    return f"valus:analyze:v8:{ticker}|{relevant}"
 
 def _analyze_cache_get(key):
     # 1. Check Redis first (shared across all Vercel instances)
@@ -10310,96 +7714,450 @@ def api_valuations():
     return jsonify({"valuations": out})
 
 
+# ── Feeding the valuation model ────────────────────────────────────────────────
+# valuation.py does the maths. Everything here turns Yahoo's tables into the
+# plain numbers it needs, and its answer into the fields the page reads.
+
+def _stmt_row(stmt, *labels, fx=1.0):
+    """One statement line, newest year first, gaps kept as None."""
+    if stmt is None or getattr(stmt, "empty", True):
+        return []
+    for label in labels:
+        if label in stmt.index:
+            vals = [safe(v) for v in stmt.loc[label].values]
+            if any(v is not None for v in vals):
+                return [None if v is None else float(v) * fx for v in vals]
+    return []
+
+
+def _latest(row):
+    return next((v for v in row if v is not None), None)
+
+
+def _share_count(info, price):
+    """
+    Shares across every class. `sharesOutstanding` covers one class only, so
+    dividing Alphabet by it roughly doubled the fair value per share. Market
+    value over price is the count that matches the price being compared with.
+    """
+    implied = safe(info.get("impliedSharesOutstanding")) or safe(info.get("sharesOutstanding")) or 0
+    mcap = safe(info.get("marketCap")) or 0
+    if mcap > 0 and price and price > 0:
+        count = mcap / price
+        # London prices are in pence and market values in pounds; in cases like
+        # that the two disagree wildly and the reported count is the safer one.
+        if not implied or 0.5 < count / implied < 2.0:
+            return count
+    return implied
+
+
+def _engine_inputs(stock, info, ticker, price, fx_rate, income_stmt, balance_sheet,
+                   cashflow, bal_data, inc_ttm, base_fcf, tax_rate, peer_margin=None):
+    sector = info.get("sector") or ""
+    sales  = _stmt_row(income_stmt, "Total Revenue", "Operating Revenue", fx=fx_rate)
+    profit = _stmt_row(income_stmt, "Operating Income", "Total Operating Income As Reported", fx=fx_rate)
+    net    = _stmt_row(income_stmt, "Net Income Common Stockholders", "Net Income", fx=fx_rate)
+    equity = _stmt_row(balance_sheet, "Common Stock Equity", "Stockholders Equity", fx=fx_rate)
+
+    ttm_sales = inc_ttm.get("Total Revenue") or safe(info.get("totalRevenue"))
+    revenue   = ttm_sales * fx_rate if ttm_sales else _latest(sales)
+    ttm_op    = inc_ttm.get("Operating Income")
+    margin    = (ttm_op / ttm_sales if ttm_op is not None and ttm_sales
+                 else safe(info.get("operatingMargins")))
+
+    # Filed accounts go back further than Yahoo's four years. Only trust them
+    # when the two agree on the year they share.
+    history = [v for v in sales if v and v > 0]
+    if fx_rate == 1.0:
+        filed = (_get_long_income_history(ticker) or {}).get("revenue") or []
+        if len(filed) > len(history) and (not history or 0.7 < filed[0] / history[0] < 1.4):
+            history = filed
+
+    forecasts = []
+    try:
+        est = stock.revenue_estimate
+        if est is not None and not est.empty:
+            for row in ("0y", "+1y"):
+                if row in est.index:
+                    g = safe(est.loc[row, "growth"])
+                    if g is not None and -0.6 < g < 2.0:
+                        forecasts.append(float(g))
+    except Exception:
+        pass
+
+    cash = bal_data["total_cash"]
+    if not any(x in sector.lower() for x in ("financial", "utilities", "real estate")):
+        # Apple and others keep most of their savings in longer bonds, which
+        # Yahoo leaves out of "total cash".
+        cash += _latest(_stmt_row(balance_sheet, "Investmentin Financial Assets",
+                                  "Available For Sale Securities", fx=fx_rate)) or 0.0
+    shares = _share_count(info, price)
+    book = _latest(equity)
+    if book is None:
+        per_share = safe(info.get("bookValue"))
+        book = per_share * shares if per_share else 0.0
+    return {
+        "price": price, "shares": shares, "market_cap": price * shares,
+        "sector": sector, "industry": info.get("industry") or "",
+        "revenue": revenue, "revenue_history": history,
+        "revenue_growth": safe(info.get("revenueGrowth")),
+        "analyst_revenue_growth": forecasts,
+        "operating_margin": margin,
+        "margin_history": [p / s for p, s in zip(profit, sales) if p is not None and s],
+        "peer_margin": peer_margin,
+        "free_cash_flow": base_fcf,
+        "depreciation": _latest(_stmt_row(cashflow, "Depreciation And Amortization",
+                                          "Depreciation Amortization Depletion", fx=fx_rate)),
+        "cash": cash, "debt": bal_data["total_debt"], "book_equity": book,
+        "goodwill": _latest(_stmt_row(balance_sheet, "Goodwill", fx=fx_rate)),
+        "other_claims": sum(_latest(_stmt_row(balance_sheet, k, fx=fx_rate)) or 0.0
+                            for k in ("Minority Interest", "Preferred Stock")),
+        "interest_expense": _latest(_stmt_row(income_stmt, "Interest Expense",
+                                              "Interest Expense Non Operating", fx=fx_rate)),
+        "roe": safe(info.get("returnOnEquity")),
+        "roe_history": [n / e for n, e in zip(net, equity) if n is not None and e and e > 0],
+        "payout_ratio": safe(info.get("payoutRatio")),
+        "tax_rate": tax_rate, "beta": safe(info.get("beta")) or _default_beta(sector, info.get("industry") or ""),
+        "risk_free": get_risk_free_rate(),
+    }
+
+
+# Query names for the four assumptions, each in percent. The two old names are
+# still accepted so saved links keep working.
+_ASSUMPTION_PARAMS = {"growth": "growth", "margin": "margin",
+                      "discount_rate": "discount_rate", "terminal_growth": "terminal_growth",
+                      "growth1": "growth", "terminal": "terminal_growth"}
+
+
+def _assumption_overrides(args):
+    """{lever: fraction}. A value of 8 always means 8%; 0.5 means half a percent."""
+    out = {}
+    for name, lever in _ASSUMPTION_PARAMS.items():
+        raw = args.get(name)
+        if raw in (None, ""):
+            continue
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(v) and lever not in out:
+            out[lever] = v / 100.0
+    return out
+
+
+def _run_engine(inputs, overrides=None):
+    try:
+        return valuation.value_company(inputs, overrides)
+    except Exception:
+        app.logger.exception("valuation model failed")
+        return None
+
+
+def _round_range(lo, hi):
+    """Whole dollars above $10. Cents on a range this wide are false precision."""
+    r = lambda v: round(v) if v >= 10 else round(v, 2)
+    return r(lo), r(hi)
+
+
+def _net_cash_share(bal_data, market_cap, sector):
+    """(holds a lot of net cash, net cash as % of market value). Lenders and
+    brokers hold customers' money, so the question does not apply to them."""
+    if not market_cap or "financial" in (sector or "").lower():
+        return False, None
+    pct = (bal_data["total_cash"] - bal_data["total_debt"]) / market_cap * 100
+    return pct >= 10, round(pct, 1) if pct > 0 else None
+
+
+_TIER_COLORS = {"deep_discount": "green", "discount": "green", "fair_value": "blue",
+                "growth": "amber", "excellence": "amber", "miracle": "red"}
+
+
+def _verdict_for(iv, lo, hi, price, reason=None, confidence=None):
+    """The one-word verdict and a sentence that matches it. A low-confidence
+    estimate never earns one of the two "deeply" verdicts."""
+    if iv is None or not price or price <= 0:
+        return {"tier": "unrated", "label": "Not valued", "color": "blue",
+                "narrative": reason or "VALUS does not have enough to value this company."}
+    if lo is None or hi is None:
+        lo, hi = iv * 0.85, iv * 1.15
+    tier = valuation.verdict(iv, lo, hi, price)
+    if confidence == "low":
+        tier = {"deep_discount": "discount", "miracle": "excellence"}.get(tier, tier)
+    gap = (iv / price - 1) * 100
+    text = ("The price is inside the range VALUS estimates." if tier == "fair_value"
+            else f"VALUS's estimate is {abs(gap):.0f}% {'above' if gap > 0 else 'below'} today's price.")
+    return {"tier": tier, "label": _TIER_LABELS[tier], "color": _TIER_COLORS[tier], "narrative": text}
+
+
+def _utc_stamp():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _money(v):
+    return f"${v:,.0f}" if abs(v) >= 100 else f"${v:,.2f}"
+
+
+def _verdict_summary(ticker, engine, priced_for, price, iv, lo, hi, analyst_target):
+    """The verdict in one line, then up to three reasons in plain words."""
+    if not priced_for:
+        return None
+    reasons = []
+    if engine:
+        g, ig = engine["assumptions"]["growth"] * 100, engine["implied_growth"]
+        what = "sales" if engine["method"] == "cash_flow" else "its book value"
+        if ig is not None:
+            ig *= 100
+            close = abs(ig - g) < 1.5
+            reasons.append(
+                f"VALUS expects {what} to grow about {g:.1f}% a year for five years. Today's price "
+                + (f"needs about the same, {ig:.1f}%." if close
+                   else f"needs about {ig:.1f}% a year, with everything else the same."))
+        elif iv is not None and iv < price:
+            reasons.append(
+                f"VALUS expects {what} to grow about {g:.1f}% a year for five years. No growth rate "
+                "in the model gets to today's price without higher profit margins or lower risk too.")
+        reasons.append(
+            f"With cautious to hopeful assumptions it is worth {_money(lo)} to {_money(hi)}. "
+            f"At {_money(price)}, the price is "
+            + ("inside that range." if lo <= price <= hi else "below all of it." if price < lo else "above all of it."))
+    if analyst_target and price:
+        gap = (analyst_target / price - 1) * 100
+        reasons.append(f"Analysts' average target is {_money(analyst_target)}, {abs(gap):.0f}% "
+                       f"{'above' if gap >= 0 else 'below'} today's price. VALUS shows it but does not use it.")
+    return {"tier": priced_for["tier"], "label": priced_for["label"], "color": priced_for["color"],
+            "headline": f"{ticker}: {priced_for['label']}", "reasons": reasons,
+            "verdict": priced_for["narrative"]}
+
+
+_LEVER_LABELS = {
+    "cash_flow":  {"growth": "Sales growth", "margin": "Profit margin",
+                   "discount_rate": "Discount rate", "terminal_growth": "Long-run growth"},
+    "book_value": {"growth": "Book value growth", "margin": "Return on equity",
+                   "discount_rate": "Discount rate", "terminal_growth": "Long-run growth"},
+}
+_LEVER_MEANING = {
+    "cash_flow":  {"growth": "a year for five years, then slowing",
+                   "margin": "of each dollar of sales, by year five",
+                   "discount_rate": "a year, the return the risk calls for",
+                   "terminal_growth": "a year, after year ten"},
+    "book_value": {"growth": "a year for five years, then slowing",
+                   "margin": "a year on what shareholders own",
+                   "discount_rate": "a year, the return the risk calls for",
+                   "terminal_growth": "a year, after year ten"},
+}
+
+
+def _lever_bounds(method, key, base):
+    """Slider ends in percent: wide enough to be useful, inside what the model allows."""
+    lo, hi = (v * 100 for v in valuation.LIMITS[method][key])
+    b = base * 100
+    span = {"growth": (-10, max(30, b + 10)), "margin": (0, max(25, b * 1.8)),
+            "discount_rate": (6, 16), "terminal_growth": (0, 4.5)}[key]
+    return round(max(lo, min(span[0], b))), round(min(hi, max(span[1], b)), 1)
+
+
+def _model_payload(engine):
+    """Everything the page and the API need to show their work."""
+    if not engine or not engine.get("ok"):
+        return None
+    m, pc = engine["method"], (lambda v: round(v * 100, 1))
+    a, d, cases = engine["assumptions"], engine["default_assumptions"], engine["cases"]
+    levers = []
+    for k in valuation.LEVERS:
+        lo, hi = _lever_bounds(m, k, a[k])
+        levers.append({
+            "key": k, "label": _LEVER_LABELS[m][k], "meaning": _LEVER_MEANING[m][k],
+            "value": pc(a[k]), "default": pc(d[k]), "yours": k in engine["changed"],
+            "low_case": pc(cases["low"]["assumptions"][k]),
+            "high_case": pc(cases["high"]["assumptions"][k]),
+            "min": lo, "max": hi, "step": 0.1,
+            "why": "You set this." if k in engine["changed"] else engine["why"][k]})
+    sim, check, rate = engine["simulation"], engine.get("cash_check"), engine["rate"]
+    out = {
+        "version": engine["version"], "method": m,
+        "method_label": "Discounted cash flow" if m == "cash_flow" else "Book value and return on equity",
+        "levers": levers, "changed": engine["changed"],
+        "chance_worth_more_pct": (round(sim["chance_worth_more_than_price"] * 100)
+                                  if "chance_worth_more_than_price" in sim else None),
+        "runs": sim["runs"], "wide_low": round(sim["p10"], 2), "wide_high": round(sim["p90"], 2),
+        "implied_growth_pct": pc(engine["implied_growth"]) if engine["implied_growth"] is not None else None,
+        "after_year_ten_pct": pc(engine["terminal_share"]) if engine["terminal_share"] is not None else None,
+        "growth_sources": [{"name": s["name"], "weight_pct": round(s["weight"] * 100), "growth_pct": pc(s["growth"])}
+                           for s in engine["why"].get("sources", [])],
+        "rate": {"risk_free_pct": round(rate["risk_free"] * 100, 2),
+                 "equity_risk_premium_pct": round(rate["equity_risk_premium"] * 100, 2),
+                 "beta_used": round(rate["beta_used"], 2),
+                 "debt_weight_pct": pc(rate["debt_weight"])},
+        "years": [{"year": y["year"], "growth_pct": pc(y["growth"]), "sales": round(y["sales"]),
+                   "margin_pct": pc(y["margin"]), "profit": round(y["profit"]), "tax": round(y["tax"]),
+                   "reinvested": round(y["reinvested"]), "cash": round(y["cash"]),
+                   "present_value": round(y["present_value"])}
+                  for y in cases["base"]["years"]],
+    }
+    if check:
+        out["cash_check"] = {"model_year_one": round(check["model_year_one"]),
+                             "reported": round(check["reported"])}
+    return out
+
+
+def _model_strengths(engine, inputs):
+    """What there is to check the estimate against."""
+    out, check = [], engine.get("cash_check")
+    years = len([v for v in inputs["revenue_history"] if v])
+    if years >= 3:
+        out.append(f"{years} years of accounts to go on.")
+    if inputs["analyst_revenue_growth"]:
+        out.append("Growth is checked against analysts' sales forecasts.")
+    if check and check["reported"] > 0 and abs(check["model_year_one"] / check["reported"] - 1) <= 0.25:
+        out.append("The model's cash for next year is close to what the company reported.")
+    return out
+
+
+def _grade_for(priced_for, mos):
+    """The letter grade, which must never argue with the verdict: a price inside
+    the range is a C however far it is from the midpoint."""
+    if mos is None or not priced_for:
+        return None
+    if priced_for["tier"] == "fair_value":
+        return {**compute_valus_grade(0), "mos": round(mos, 1)}
+    return compute_valus_grade(max(mos, 15.0) if mos > 0 else min(mos, -15.0))
+
+
+def _what_would_flip(iv, lo, hi, price):
+    """The prices at which the verdict would change."""
+    if iv is None or lo is None or hi is None or not price:
+        return None
+    move = lambda p: round((p / price - 1) * 100, 1)
+    rows = []
+    if price >= lo:
+        rows.append({"key": "better", "label": "To look undervalued", "needs": f"Price below {_money(lo)}", "delta_pct": move(lo)})
+    if not lo <= price <= hi:
+        edge = lo if price < lo else hi
+        rows.append({"key": "fair", "label": "To look fairly valued", "needs": f"Price reaches {_money(edge)}", "delta_pct": move(edge)})
+    if price <= hi:
+        rows.append({"key": "worse", "label": "To look overvalued", "needs": f"Price above {_money(hi)}", "delta_pct": move(hi)})
+    return {"rows": rows}
+
+
+def _expectation_gap(engine):
+    """What the price needs against what VALUS expects, from the same model."""
+    if not engine or engine.get("implied_growth") is None:
+        return None
+    need, mine = engine["implied_growth"] * 100, engine["assumptions"]["growth"] * 100
+    return {"implied_growth_pct": round(need, 1), "model_growth_pct": round(mine, 1),
+            "gap_pp": round(need - mine, 1),
+            "primary_narrative": (f"Today's price needs growth of about {need:.1f}% a year for five "
+                                  f"years. VALUS expects {mine:.1f}%.")}
+
+
+def _methodology_steps(engine):
+    """The calculation from top to bottom, with this company's figures."""
+    a, f, mid = engine["assumptions"], engine["facts"], engine["cases"]["base"]
+    last, rate = mid["years"][-1], engine["rate"]
+    book = engine["method"] == "book_value"
+    out = []
+    def step(label, value, fmt, detail):
+        out.append({"step": len(out) + 1, "label": label, "value": value, "format": fmt,
+                    "active": True, "detail": detail})
+    if book:
+        step("Book value today", f["book"], "currency_b", "What shareholders own after every debt is paid.")
+        step("Return on that book value", a["margin"], "percent", f"Based on {engine['why']['margin']}.")
+        step("Growth in book value", a["growth"], "percent", f"From {engine['why']['growth']}.")
+    else:
+        step("Sales, last twelve months", f["revenue"], "currency_b", "From the company's accounts.")
+        step("Sales growth, years 1 to 5", a["growth"], "percent",
+             f"From {engine['why']['growth']}. Then it fades to {a['terminal_growth']:.1%} after year ten.")
+        step("Operating margin by year 5", a["margin"], "percent",
+             f"Based on {engine['why']['margin']}. Pay in shares is already counted as a cost.")
+        step("Cash left in year 10", last["cash"], "currency_b",
+             f"After {f['tax_long']:.0%} tax and reinvesting $1 for every ${f['sales_to_capital']:.2f} of new sales.")
+    step("Discount rate", a["discount_rate"], "percent",
+         f"{engine['why']['discount_rate'][0].upper()}{engine['why']['discount_rate'][1:]}"
+         + (f", blended with {rate['debt_weight']:.0%} debt." if rate["debt_weight"] > 0.005 else "."))
+    if book:
+        step("Value of earning more than that", mid["pv_cash"] + mid["pv_terminal"], "currency_b",
+             "Today's value of every future year's profit above the discount rate.")
+    else:
+        step("Value of all future cash", mid["enterprise_value"], "currency_b",
+             f"{_money(mid['pv_cash'] / 1e9)}B from the next ten years and {_money(mid['pv_terminal'] / 1e9)}B from after that.")
+        if f["survival"] < 1:
+            step("Chance it gets there", f["survival"], "percent", "It is losing money today, so the value is reduced for the risk it fails.")
+        step("Add cash, take away debt", f["cash"] - f["debt"] - f["other_claims"], "currency_b",
+             f"{_money(f['cash'] / 1e9)}B cash and {_money(f['debt'] / 1e9)}B debt.")
+    step("Per share", mid["value"], "currency", f"Divided by {f['shares'] / 1e9:.2f}B shares.")
+    return out
+
+
 @app.route("/api/dcf/recompute", methods=["POST"])
 @limiter.limit("120 per minute")
 def dcf_recompute():
     """
-    Replay the pure DCF (the same `run_dcf_single` that /api/analyze runs)
-    with user-overridden assumptions, so the "Try your own assumptions"
-    slider produces numbers that line up with the displayed base case
-    instead of a divergent simplified model.
+    Run the same model as /api/analyze with the reader's own assumptions.
 
     Body:
-      {
-        basis:    { base_fcf, net_debt, shares, yrs, stage1_years,
-                    base_s1, base_s2, base_wacc, base_tg, base_iv },
-        override: { s1, s2, wacc, tg },   # each in percent (e.g. 9.5 not 0.095)
-        price:    <current price, optional, used to compute MOS>
-      }
-    Returns: { iv, mos, base_iv }
+      { basis:    the `dcf_recompute_basis` object /api/analyze returned,
+        override: any of { growth, margin, discount_rate, terminal_growth } in percent,
+        price:    optional }
+    Returns { iv, mos, base_iv, assumptions }.
 
-    The basis is the `dcf_recompute_basis` object returned by /api/analyze.
-    Sending it back lets us recompute without re-fetching yfinance data on
-    every slider tick.
+    Sending the basis back means a slider can move without fetching the
+    company's accounts again. It comes from the browser, so every figure in it
+    is checked before use.
     """
-    body = request.get_json(silent=True) or {}
-    basis = body.get("basis") or {}
-    ovr   = body.get("override") or {}
-    price = body.get("price")
-
-    def _num(v, lo=None, hi=None):
-        try:
-            x = float(v)
-        except (TypeError, ValueError):
-            return None
-        if not math.isfinite(x):
-            return None
-        if lo is not None and x < lo: return None
-        if hi is not None and x > hi: return None
-        return x
-
-    base_fcf     = _num(basis.get("base_fcf"))
-    shares       = _num(basis.get("shares"), lo=0)
-    net_debt     = _num(basis.get("net_debt")) or 0.0
-    yrs          = _num(basis.get("yrs"), lo=1, hi=30)
-    stage1_years = _num(basis.get("stage1_years"), lo=0, hi=30)
-    if base_fcf is None or shares is None or yrs is None:
+    body  = request.get_json(silent=True)
+    body  = body if isinstance(body, dict) else {}
+    basis = body.get("basis") if isinstance(body.get("basis"), dict) else {}
+    facts = _checked_facts(basis.get("facts"))
+    base  = basis.get("base") if isinstance(basis.get("base"), dict) else {}
+    ovr   = body.get("override") if isinstance(body.get("override"), dict) else {}
+    if facts is None:
         return jsonify({"error": "invalid basis"}), 400
-    yrs = int(yrs)
-    stage1_years = int(stage1_years) if stage1_years is not None else None
-
-    # Slider inputs arrive in percent (matches the slider min/max in the UI).
-    s1   = _num(ovr.get("s1"),   lo=-50, hi=100)
-    s2   = _num(ovr.get("s2"),   lo=-50, hi=100)
-    wacc = _num(ovr.get("wacc"), lo=0.1, hi=50)
-    tg   = _num(ovr.get("tg"),   lo=-5,  hi=20)
-    if any(v is None for v in (s1, s2, wacc, tg)):
-        return jsonify({"error": "invalid override"}), 400
-
+    chosen = {}
+    for k in valuation.LEVERS:
+        v = valuation._num(base.get(k) if ovr.get(k) is None else ovr[k])
+        if v is None or abs(v) > 1000:
+            return jsonify({"error": "invalid override"}), 400
+        chosen[k] = v / 100.0
     try:
-        iv, *_ = run_dcf_single(
-            base_fcf, s1 / 100, s2 / 100, tg / 100, wacc / 100, yrs,
-            info=None, fx_rate=1.0,
-            net_debt_override=net_debt,
-            stage1_years=stage1_years,
-            shares_override=shares,
-        )
-    except Exception as e:
-        return jsonify({"error": "dcf_failed", "detail": str(e)}), 500
-
-    # `scale` bridges the pure run_dcf_single value this endpoint recomputes and
-    # the value actually displayed on the page (FIN 415 + sector/consensus
-    # overlays).  Without it the slider answers a question about a number the
-    # user cannot see.  It arrives in the client-supplied basis, so bound it.
-    scale      = _num(basis.get("scale"), lo=0.05, hi=20) or 1.0
-    display_iv = _num(basis.get("display_iv"), lo=0)
-    base_out   = display_iv if display_iv is not None else basis.get("base_iv")
-
-    if iv is None or not math.isfinite(iv):
-        return jsonify({"iv": None, "mos": None, "base_iv": base_out, "scale": scale})
-
-    iv_r = round(float(iv) * scale, 2)
-    mos  = None
-    px   = _num(price, lo=0.0001)
-    if px:
-        mos = round((iv_r - px) / px * 100, 2)
+        out = valuation.run(facts, chosen)
+    except (ArithmeticError, ValueError):
+        return jsonify({"error": "invalid basis"}), 400
+    if not math.isfinite(out["value"]):
+        return jsonify({"error": "invalid basis"}), 400
+    iv, px = round(out["value"], 2), valuation._num(body.get("price"))
     return jsonify({
-        "iv":       iv_r,
-        "mos":      mos,
-        "base_iv":  base_out,
-        "scale":    scale,
-        "pure_iv":  round(float(iv), 2),   # unscaled run_dcf_single result
+        "iv": iv,
+        "mos": round((iv / px - 1) * 100, 1) if px and px > 0 else None,
+        "base_iv": valuation._num(basis.get("value")),
+        "assumptions": {k: round(v * 100, 2) for k, v in out["assumptions"].items()},
     })
+
+
+_FACT_RANGES = {
+    "revenue": (0, 1e15), "margin_now": (-1, 1), "tax_now": (0, .6), "tax_long": (0, .6),
+    "sales_to_capital": (.05, 50), "edge": (0, .5), "market_rate": (.01, .3),
+    "cash": (0, 1e15), "debt": (0, 1e15), "other_claims": (0, 1e15), "shares": (1, 1e13),
+    "survival": (0, 1), "margin_years": (1, 10), "book": (0, 1e15),
+}
+_FACTS_NEEDED = {
+    "cash_flow": ("revenue", "margin_now", "tax_now", "tax_long", "sales_to_capital", "edge",
+                  "market_rate", "cash", "debt", "other_claims", "shares", "survival", "margin_years"),
+    "book_value": ("book", "margin_now", "edge", "market_rate", "shares"),
+}
+
+
+def _checked_facts(raw):
+    """The facts block from a request, or None if any figure is missing or absurd."""
+    if not isinstance(raw, dict) or raw.get("method") not in _FACTS_NEEDED:
+        return None
+    out = {"method": raw["method"]}
+    for k in _FACTS_NEEDED[raw["method"]]:
+        v = valuation._num(raw.get(k))
+        lo, hi = _FACT_RANGES[k]
+        if v is None or not lo <= v <= hi:
+            return None
+        out[k] = v
+    return out
 
 
 @app.route("/api/analyze")
@@ -10453,15 +8211,6 @@ def analyze():
         return resp
 
     try:
-        # ── User overrides ────────────────────────────────────────────────────
-        s1_ov = request.args.get("growth1")
-        s2_ov = request.args.get("growth2")
-        tg    = float(request.args.get("terminal", 0.03))
-        blended = None   # populated below when dcf_available; surfaced in payload
-        yrs   = int(request.args.get("years", 10))
-        tg    = min(max(tg, 0.01), 0.05)
-        yrs   = min(max(yrs, 5), 15)
-
         # ── Data pull ─────────────────────────────────────────────────────────
         stock       = yf.Ticker(ticker)
         info        = stock.info
@@ -10492,6 +8241,7 @@ def analyze():
             etf_payload = {
                 "ticker":        ticker,
                 "is_etf":        True,
+                "calculated_at": _utc_stamp(),
                 "company_name":  info.get("longName") or info.get("shortName") or ticker,
                 "current_price": round(float(price), 2),
                 "52w_high":      safe(info.get("fiftyTwoWeekHigh")),
@@ -10513,7 +8263,7 @@ def analyze():
 
         cashflow      = stock.cashflow
         income_stmt   = stock.income_stmt
-        balance_sheet = stock.balance_sheet    # annual, for FIN 415 PPE lookup
+        balance_sheet = stock.balance_sheet
 
         # ── Currency handling ─────────────────────────────────────────────────
         # yfinance returns financial statements in the company's REPORTING currency
@@ -10547,8 +8297,6 @@ def analyze():
         # Results are cached for 1 hour; adds ~1-2s on cold start per ticker.
         catalyst        = get_catalyst_insights(ticker, info, stock)
         catalyst_insights       = catalyst["insights"]
-        momentum_premium        = catalyst["momentum_premium"]
-        catalyst_wacc_risk      = catalyst["wacc_risk_add"]
         has_positive_catalyst   = catalyst["has_positive_catalyst"]
         has_material_risk       = catalyst["has_material_risk"]
         catalyst_labels         = catalyst["catalyst_labels"]
@@ -10557,25 +8305,15 @@ def analyze():
         policy_tailwind_labels  = catalyst.get("policy_tailwind_labels", [])
         policy_headwind         = catalyst.get("policy_headwind", False)
         policy_headwind_labels  = catalyst.get("policy_headwind_labels", [])
-        # Transformative-catalyst growth lift, Stage-1 growth bump (in pp,
-        # 0.0-3.0) when a durable industry-specific milestone fires.
-        growth_catalyst_lift_pp = catalyst.get("growth_catalyst_lift_pp", 0.0)
         transformative_labels   = catalyst.get("transformative_labels", [])
         news_interpretation     = catalyst.get("news_interpretation", [])
-        momentum_applied        = False   # set True when premium is baked into IV
 
         # ── Strategic Asset Classifier ───────────────────────────────────────
         # Recognizes US national-security / sovereign-capital names where pure
         # DCF systematically understates value (CHIPS Act recipients, defense
         # primes, energy sovereignty, critical materials).  Returns None for
-        # non-strategic tickers.  Effects are wired in later when WACC and
-        # sector ceiling are computed.
+        # non-strategic tickers. Shown as context; it never moves the estimate.
         strategic = _strategic_classifier(ticker)
-        # Live policy tailwinds further deepen the strategic effect, a
-        # CHIPS Act announcement on a strategic name is a stronger signal
-        # than the curation alone.
-        # A live policy tailwind used to deepen the strategic WACC discount by
-        # a further 25bp.  Both are gone: it is recorded as context now.
         if strategic and policy_tailwind:
             strategic = dict(strategic)
             strategic["live_policy_amplifier"] = True
@@ -10596,42 +8334,6 @@ def analyze():
         if base_fcf is not None:
             base_fcf = base_fcf * fx_rate
         fcf_series = [v * fx_rate for v in fcf_series]
-        dcf_available = base_fcf is not None and base_fcf > 0
-
-        # ── Comparables-based profitability model (early-stage names) ────────
-        # Tax rate is computed below; do a cheap pre-compute here so the
-        # comparables model can use it. Same formula as calc_tax_rate's
-        # default fallback when income_stmt-derived rate isn't available yet.
-        _tax_for_comps = 0.21
-        try:
-            _tax_for_comps = calc_tax_rate(info, income_stmt)
-        except Exception:
-            pass
-        comparables_model = compute_comparables_model(
-            stock, info, ticker, base_fcf, _tax_for_comps, fx_rate
-        )
-        if comparables_model.get("used"):
-            base_fcf = comparables_model["weighted_base_fcf"]
-            fcf_source = (fcf_source or "") + " · comparables-weighted"
-            dcf_available = base_fcf is not None and base_fcf > 0
-
-        # ── Fintech industry flag (used later for FCF normalization) ─────────
-        _vm_check = _get_valuation_method(sector, industry)
-        _is_fintech_growth = (_vm_check == "dcf" and
-                              any(x in (industry or "").lower() for x in [
-                                  "capital markets", "securities brokerage",
-                                  "consumer lending", "online lending",
-                                  "financial exchanges", "investment brokerage",
-                              ]))
-
-        # ── Structural Transformer detection ──────────────────────────────────
-        # Must run after rev_ttm is known; rev_ttm is computed below in the
-        # income-statement block so we defer the call, state vars initialised here.
-        is_structural_transformer  = False
-        st_capex_abs               = 0.0
-        st_capex_to_rev            = 0.0
-        st_capex_addback           = 0.0
-        st_capex_addback_rate      = 0.50
 
         # ── Tax rate ──────────────────────────────────────────────────────────
         tax_rate = calc_tax_rate(info, income_stmt)
@@ -10656,7 +8358,6 @@ def analyze():
         # same-currency margins below (gross/operating/net) and the structural-
         # transformer capex/revenue ratio remain correct.
         rev_ttm_usd = (rev_ttm * fx_rate) if rev_ttm else rev_ttm
-        cogs_ttm = inc_ttm.get("Cost Of Revenue")
         gp_ttm = inc_ttm.get("Gross Profit")
         oi_ttm = inc_ttm.get("Operating Income")
         ni_ttm = inc_ttm.get("Net Income")
@@ -10665,85 +8366,9 @@ def analyze():
         operating_margin_ttm = round(oi_ttm / rev_ttm * 100, 2) if oi_ttm and rev_ttm else None
         net_margin_ttm = round(ni_ttm / rev_ttm * 100, 2) if ni_ttm and rev_ttm else None
 
-        # ── Structural Transformer: detect + FCF normalisation ────────────────
-        # Now that rev_ttm is available, run the detection and adjust base_fcf.
-        is_structural_transformer, st_capex_abs, st_capex_to_rev, st_capex_addback_rate = \
-            _detect_structural_transformer(info, sector, industry, cashflow, rev_ttm)
-
-        # Apply CapEx normalization for:
-        #   a) Full structural transformers (TSLA), 50% addback
-        #   b) Partial platform normalization (AMZN), 20% logistics addback
-        # The addback runs whenever st_capex_abs > 0, regardless of is_structural_transformer.
-        if st_capex_abs > 0 and st_capex_addback_rate > 0:
-            st_capex_addback = st_capex_addback_rate * st_capex_abs * fx_rate
-            _pre_st_fcf = base_fcf or 0.0
-            base_fcf    = (_pre_st_fcf + st_capex_addback)
-            dcf_available = base_fcf > 0  # re-evaluate now that FCF may have changed
-
-        # ── High-growth fintech FCF normalization ─────────────────────────────
-        # Companies like SOFI, HOOD, COIN, AFRM often have negative TTM FCF
-        # because they are reinvesting aggressively in growth.  Their true
-        # earnings power is best approximated from forward EPS × shares, the
-        # market values them on forward earnings, not trailing cash flow.
-        # Runs AFTER structural transformer detection so we can exclude TST-type
-        # companies that already have their own capex normalisation.
-        if not dcf_available and not is_structural_transformer:
-            _fwd_eps    = safe(info.get("forwardEps"))
-            _shares_nrm = (safe(info.get("sharesOutstanding") or
-                                info.get("impliedSharesOutstanding"), 0) or 0)
-            _rev_nrm    = (safe(info.get("totalRevenue"), 0) or 0) * fx_rate
-            # Strategy A: forward earnings proxy (preferred, analyst-grounded)
-            if _fwd_eps and _fwd_eps > 0 and _shares_nrm > 0:
-                _norm_fcf = _fwd_eps * _shares_nrm * fx_rate * 0.80  # 80% earnings→FCF
-                if _norm_fcf > 0:
-                    base_fcf      = _norm_fcf
-                    fcf_source    = "Fwd earnings proxy (TTM FCF negative, normalized)"
-                    dcf_available = True
-            # Strategy B: revenue × sector-typical FCF margin (any non-bank sector)
-            elif _rev_nrm > 0:
-                _s_lower = (sector or "").lower()
-                # Software/tech & growth fintech ≈ 8%; everything else ≈ 6%
-                _fcf_margin_proxy = (
-                    0.08 if (_is_fintech_growth or "technology" in _s_lower
-                             or "communication" in _s_lower)
-                    else 0.06
-                )
-                _norm_fcf = _rev_nrm * _fcf_margin_proxy
-                if _norm_fcf > 0:
-                    base_fcf      = _norm_fcf
-                    fcf_source    = (f"Revenue×{int(_fcf_margin_proxy*100)}% proxy "
-                                     "(TTM FCF negative, sector margin normalization)")
-                    dcf_available = True
-            # Strategy C: EBITDA × 0.60 fallback (last-resort for EBITDA-positive cos)
-            if not dcf_available:
-                _ebitda_nrm = safe(info.get("ebitda"))
-                if _ebitda_nrm and _ebitda_nrm > 0:
-                    _norm_fcf = float(_ebitda_nrm) * fx_rate * 0.60
-                    if _norm_fcf > 0:
-                        base_fcf      = _norm_fcf
-                        fcf_source    = "EBITDA×60% proxy (TTM FCF negative, EBITDA fallback)"
-                        dcf_available = True
-
-        # ── FCF Volatility Normalization ──────────────────────────────────────
-        # When TTM FCF is 2× or more above the recent 3-year positive average,
-        # the number likely reflects a one-off working-capital release, asset sale,
-        # or timing difference, not a sustainable run rate.  Normalize to
-        # 60% TTM + 40% 3-year mean so the DCF doesn't extrapolate an outlier.
-        # Structural Transformer and partial logistics add-backs are exempt because
-        # their base_fcf has already been deliberately adjusted upward.
-        fcf_normalized = False
-        if (dcf_available and base_fcf is not None
-                and not is_structural_transformer and st_capex_addback == 0):
-            _pos_hist = [f for f in fcf_series[:4] if f > 0]
-            if len(_pos_hist) >= 2:
-                _hist_avg = sum(_pos_hist) / len(_pos_hist)
-                if _hist_avg > 0 and base_fcf > _hist_avg * 2.0:
-                    base_fcf = round(0.60 * base_fcf + 0.40 * _hist_avg, 0)
-                    fcf_source = (fcf_source or "ttm") + " (normalized: TTM was 2×+ hist. avg)"
-                    fcf_normalized = True
-
         # ── Moat Detection ───────────────────────────────────────────────────
-        # Run before DCF so the classification can adjust WACC and TG ceilings.
+        # Shown on the page. The model does not use it: how long a company keeps its
+        # edge is read from the returns it earns, not from this label.
         _rev_g_raw  = safe(info.get("revenueGrowth"))
         _earn_g_raw = safe(info.get("earningsGrowth"))
         _roe_raw    = safe(info.get("returnOnEquity"))
@@ -10762,1219 +8387,101 @@ def analyze():
             net_margin_ttm, rev_growth_pct, earn_growth_pct, fcf_margin_preview, roe_pct,
             rev_ttm_bn=_rev_ttm_bn
         )
-        moat_wacc_delta   = 0.0      # how many pp of WACC were removed (filled below)
-        moat_mult_premium = 1.20 if moat_detected else 1.0  # 20% multiple expansion
 
-        # ── Sector valuation routing ─────────────────────────────────────────
-        valuation_method     = _get_valuation_method(sector, industry)
+        # ── The valuation ─────────────────────────────────────────────────────
+        # One model (valuation.py) produces the estimate, the range, the cases,
+        # the growth the price implies and the slider figures. Nothing after this
+        # point adjusts the number.
         analyst_target_price = safe(info.get("targetMeanPrice"))
-        sector_val_label     = None   # set when sector-specific method overrides/blends
-        analyst_adjusted     = False  # set when analyst alignment check blends IV
+        engine_inputs = _engine_inputs(
+            stock, info, ticker, price, fx_rate, income_stmt, balance_sheet, cashflow,
+            bal_data, inc_ttm, base_fcf, tax_rate, _mature_peer_margin(ticker, info))
+        overrides = _assumption_overrides(request.args)
+        engine = _run_engine(engine_inputs, overrides)
+        valued = bool(engine and engine.get("ok"))
 
-        # ── DCF computation ───────────────────────────────────────────────────
-        intrinsic_value       = None
-        margin_of_safety      = None
-        projected             = []
-        enterprise_value      = None
-        equity_value          = None
-        pv_terminal           = None
-        total_pv_fcf          = None
-        fcf_chart             = None
-        s1 = s2               = None
-        wacc_data             = {}
-        dcf_warning           = None
-        growth_source         = None
-        scenarios             = None
-        backbone_stage1_years    = None   # set inside DCF block for backbone moat
-        cash_rich_wacc_applied   = False  # set inside DCF block
-        st_robotaxi_s2_applied   = False  # set inside DCF block for structural transformer
-        strategic_wacc_delta     = 0.0    # set inside DCF block for strategic asset
-        strategic_floor_applied  = False  # set after DCF when strategic floor lifts IV
-        # IV provenance, overwritten as the pipeline progresses to higher-fidelity methods.
-        iv_source_label          = "DCF"  # default; downgraded to "Multiples", "Sultan Split", or emergency labels
-        iv_confidence            = "high" # downgraded to "medium" / "low" by lower-fidelity paths
-        net_debt         = ((safe(info.get("totalDebt"), 0) or 0) - (safe(info.get("totalCash"), 0) or 0)) * fx_rate
-        # FIN 415 defaults, overridden inside DCF block when data is available
-        fin415_used         = False
-        fin415_price        = None
-        fin415_fcfe_rows    = None
-        fin415_op_margins   = None
-        fin415_bear_wacc_iv = None
-        fin415_bear_grow_iv = None
-        conservative_target = None
-        ke                  = 0.0
+        multiples_val, multiples_method = calc_multiples_val(
+            info, sector, industry, fx_rate, ebitda_ttm)
 
-        # Banking: force DCF off unconditionally (whether or not FCF happens to be
-        # positive in a given period), interest is a core operating cost for banks,
-        # not a financing item, so FCF-based DCF systematically misprices them.
-        if valuation_method == "banking":
-            dcf_available = False
-            dcf_warning   = ("Traditional DCF is not applicable for banks, "
-                             "interest income/expense are core operating costs, not financing items. "
-                             "Value derived from sector-specific capital efficiency: "
-                             "Price-to-Book (P/B) and Return on Equity (ROE).")
-
-        # ── Industry guardrails ───────────────────────────────────────────────
-        ind_class  = _classify_industry(sector, industry)
-        # Structural transformers escape their traditional-sector guardrails and
-        # are priced with technology-platform parameters instead.
-        if is_structural_transformer:
-            ind_class = "structural_transformer"
-        # Payment networks (Visa, Mastercard, AXP) use their own parameter set, # asset-light moat businesses with structurally higher terminal growth ceilings.
-        _ind_lower = (industry or "").lower()
-        is_payment_network = any(x in _ind_lower for x in
-                                 ["credit service", "payment network", "payment processing"])
-        if is_payment_network:
-            ind_class = "payment_network"
-        ind_params = INDUSTRY_PARAMS[ind_class]
-        user_tg_override = request.args.get("terminal") is not None
-
-        # Default, populated inside the `else` branch when a DCF actually runs.
-        # Surfaced in the response so /api/dcf/recompute can replay the formula
-        # with user-overridden assumptions; null when DCF isn't applicable.
-        dcf_recompute_basis = None
-
-        if not dcf_available:
-            # Banking warning already set above; set generic message for all other cases
-            if valuation_method != "banking":
-                if not fcf_series:
-                    dcf_warning = "No Free Cash Flow data available, DCF not computed."
-                else:
-                    most_recent = fcf_series[0] if fcf_series else 0
-                    dcf_warning = (
-                        f"Most recent FCF is negative (${most_recent/1e9:.1f}B), "
-                        "DCF intrinsic value is unreliable. Showing multiples-based analysis only."
-                    )
+        intrinsic_value = iv_range_low = iv_range_high = None
+        wacc_data = {}
+        scenarios = fcf_chart = expectation_gap = implied_growth_pct = None
+        projected, model_basis = [], None
+        s1 = s2 = tg = terminal_value_share = None
+        enterprise_value = equity_value = pv_terminal = total_pv_fcf = None
+        dcf_warning = None
+        valuation_method = engine["method"] if valued else None
+        net_debt = bal_data["total_debt"] - bal_data["total_cash"]
+        if valued:
+            a, mid = engine["assumptions"], engine["cases"]["base"]
+            is_book = engine["method"] == "book_value"
+            intrinsic_value = round(engine["value"], 2)
+            iv_range_low, iv_range_high = _round_range(engine["low"], engine["high"])
+            iv_source_label = "Book value and returns" if is_book else "DCF"
+            iv_confidence = {"high": "high", "moderate": "medium"}.get(engine["confidence"], "low")
+            s1, tg = a["growth"], a["terminal_growth"]
+            s2 = sum(y["growth"] for y in mid["years"][5:]) / 5
+            wacc_data = {"wacc": a["discount_rate"], "coe": engine["rate"]["cost_of_equity"],
+                         "cod": engine["rate"]["cost_of_debt"], "beta": engine["rate"]["beta_used"]}
+            enterprise_value, equity_value = mid["enterprise_value"], mid["equity_value"]
+            total_pv_fcf, pv_terminal = mid["pv_cash"], mid["pv_terminal"]
+            if engine["terminal_share"] is not None:
+                terminal_value_share = round(engine["terminal_share"] * 100, 1)
+            projected = [{"year": y["year"], "fcf": y["cash"], "pv": y["present_value"],
+                          "growth": y["growth"], "sales": y["sales"], "margin": y["margin"]}
+                         for y in mid["years"]]
+            fcf_chart = {"projected": {
+                "labels": [f"Y{y['year']}" for y in projected],
+                "values": [round(y["fcf"] / 1e9, 2) for y in projected],
+                "pvs":    [round(y["pv"] / 1e9, 2) for y in projected]}}
+            scenarios = {}
+            for _k, _case in (("bear", "low"), ("base", "base"), ("bull", "high")):
+                _c, _a = engine["cases"][_case], engine["cases"][_case]["assumptions"]
+                scenarios[_k] = {
+                    "value": round(_c["value"], 2),
+                    "upside": round((_c["value"] / price - 1) * 100, 1),
+                    "basis": "model",
+                    "growth": round(_a["growth"] * 100, 1), "s1": round(_a["growth"] * 100, 1),
+                    "margin": round(_a["margin"] * 100, 1),
+                    "wacc": round(_a["discount_rate"] * 100, 1),
+                    "tg": round(_a["terminal_growth"] * 100, 1)}
+            expectation_gap = _expectation_gap(engine)
+            if engine["implied_growth"] is not None:
+                implied_growth_pct = round(engine["implied_growth"] * 100, 1)
+            model_basis = {
+                "version": engine["version"], "facts": engine["facts"],
+                "base": {k: round(a[k] * 100, 3) for k in valuation.LEVERS},
+                "value": intrinsic_value}
         else:
-            # ── Growth rate ───────────────────────────────────────────────────
-            # Backbone moat companies (High-Growth / Mature Cash Machine) get a
-            # lifted max_s1 cap, their analyst estimates legitimately exceed 25%.
-            is_backbone_moat = (
-                moat_detected and
-                moat_path in ("High-Growth Backbone", "Mature Cash Machine")
-            )
-            effective_max_s1 = max(ind_params["max_s1"], 0.35) if is_backbone_moat else ind_params["max_s1"]
-
-            # Blended growth calculator, produces s1, s2, and a tg seed by
-            # combining historical revenue/earnings/FCF, next-2y analyst
-            # estimates, and Finviz 5-year EPS growth, with industry-proxy
-            # fallback when data is sparse or volatile. User overrides on the
-            # individual stages still win below.
-            blended = compute_blended_growth(
-                stock, info, fcf_series, income_stmt, ind_params, ticker
-            )
-            # Seed terminal growth from blended calc unless user overrode it.
-            # Existing industry / moat / payment-network / WACC-spread caps
-            # below still get the final word.
-            if not user_tg_override:
-                tg = blended["tg"]
-
-            if s1_ov:
-                _s1_raw = float(s1_ov) / 100 if float(s1_ov) > 1 else float(s1_ov)
-                # Clamp user override to the same sector ceiling we apply to
-                # auto-derived growth.  Without this, a URL like ?growth1=200
-                # runs the model at 200% Stage-1 for 5 years and produces a
-                # nonsense IV.  Floor at 0 to reject negative inputs.
-                s1 = max(min(_s1_raw, effective_max_s1), 0.0)
-                growth_source = "User override"
-            else:
-                s1 = min(blended["s1"], effective_max_s1)
-                growth_source = blended["source"]
-                # Transformative-catalyst Stage-1 lift: when a durable
-                # industry-specific milestone fired in the news scan
-                # (eVTOL Part 135, semi tape-out, biotech BLA approval,
-                # etc.), the model lifts Stage-1 growth in addition to
-                # the IV multiplier, reflects 2-3 years of accelerating
-                # revenue, not just a sentiment pop.  Capped at the
-                # sector ceiling so it never produces nonsensical growth.
-                if growth_catalyst_lift_pp > 0:
-                    _s1_pre = s1
-                    s1 = min(s1 + growth_catalyst_lift_pp / 100.0,
-                             effective_max_s1)
-                    if s1 > _s1_pre:
-                        growth_source = (growth_source or "") + (
-                            f" · +{growth_catalyst_lift_pp:.1f}pp transformative-catalyst lift"
-                        )
-
-            if s2_ov:
-                _s2_raw = float(s2_ov) / 100 if float(s2_ov) > 1 else float(s2_ov)
-                # Stage-2 ceiling is 65% of Stage-1 ceiling, same logic the
-                # auto path uses to keep mid-period growth credible.
-                s2 = max(min(_s2_raw, effective_max_s1 * 0.65), tg)
-            else:
-                # Take the blended Stage 2 (historical-weighted mean reversion),
-                # then enforce the same invariants the legacy auto path used:
-                # not above Stage 1, ≥ TG + 0.5pp, ≥ 2% absolute floor.
-                s2 = blended["s2"]
-                s2 = min(s2, s1)
-                s2 = max(s2, tg + 0.005, 0.02)
-
-            # ── Structural Transformer: Robotaxi / FSD Stage 2 premium ────────
-            # Tesla launched unsupervised Robotaxis (Dallas/Houston, Q1 2026) with
-            # 1.3M paid FSD subscribers.  New recurring revenue streams materially
-            # lift the mid-period growth rate.  Apply a 15% uplift to Stage 2 when
-            # the user hasn't manually overridden s2.
-            st_robotaxi_s2_applied = False
-            if is_structural_transformer and not s2_ov:
-                _s2_pre = s2
-                s2 = min(s2 * 1.15, ind_params["max_s1"] * 0.65)  # 15% lift, capped
-                if s2 > _s2_pre:
-                    st_robotaxi_s2_applied = True
-                    growth_source = (growth_source or "") + " · +15% Robotaxi/FSD Stage 2 premium"
-
-            wacc_data = calc_wacc(info, income_stmt, tax_rate, fx_rate)
-            # Apply industry WACC floor (pure capital-structure math can give unrealistically
-            # low WACC for junk-rated, highly-levered companies like airlines)
-            #
-            # The floor is capped at the cost of equity first.  WACC is a weighted
-            # average of Ke and after-tax Kd, and after-tax Kd is below Ke for every
-            # solvent issuer, so WACC can never exceed Ke.  A flat floor ignores that:
-            # on low-beta defensives whose Ke sits under the floor (JNJ Ke 6.8%, KO
-            # Ke 7.05%, both floored to 7.5%) it printed a "weighted average cost of
-            # capital" above every input it averages, and discounted those companies
-            # at a rate their own equity holders don't demand.  Capping at Ke leaves
-            # the floor doing its real job -- it still binds on the levered, junk-rated
-            # names it was written for, whose Ke is far above it.
-            _ke_cap = wacc_data.get("coe") or None
-            _wacc_floor = ind_params["min_wacc"]
-            if _ke_cap:
-                _wacc_floor = min(_wacc_floor, _ke_cap)
-            wacc = max(wacc_data["wacc"], _wacc_floor)
-            wacc_data["wacc"] = wacc
-
-            # Cap terminal growth at industry ceiling (GDP-aligned for mature sectors)
-            if not user_tg_override:
-                tg = min(tg, ind_params["max_tg"])
-
-            # ── Moat Premium adjustments ─────────────────────────────────────
-            # Applied after industry guardrails, moat premium is a reward on top,
-            # not a way to bypass sector-specific safety floors.
-            if moat_detected:
-                _wacc_pre  = wacc
-                # Reduce WACC 1.5 pp to reflect lower institutional risk (floor: 7.5%,
-                # itself capped at Ke for the same reason as the industry floor above)
-                wacc = max(wacc - 0.015, min(0.075, _ke_cap) if _ke_cap else 0.075)
-                wacc_data["wacc"] = wacc
-                moat_wacc_delta = round(_wacc_pre - wacc, 4)
-                # Allow terminal growth up to 3.0% for backbone companies
-                # (vs 2.5% global hard cap for commodity businesses)
-                if not user_tg_override:
-                    tg = min(tg, 0.030)
-
-            # Strategic names used to get 50-100bp shaved off WACC here on the
-            # theory that government backstops lower their real cost of
-            # capital.  Removed: a 1pp WACC change moves the fair value by
-            # 17-40%, so this single hand-picked constant was worth more to
-            # the headline number than most of the actual cash-flow forecast.
-            # If the market genuinely prices these names at a lower cost of
-            # capital, that already shows up in their beta.
-            strategic_wacc_delta = 0.0
-
-            # ── Structural Transformer WACC ceiling ───────────────────────────
-            # High-beta auto/industrial tickers get a market beta that reflects
-            # legacy cyclical risk, not appropriate for an AI-platform company.
-            # Cap at 11.5% so the discount rate reflects a diversified tech business.
-            if is_structural_transformer and wacc > 0.115:
-                wacc = 0.115
-                wacc_data["wacc"] = wacc
-
-            # ── Cash-Rich WACC Optimisation ───────────────────────────────────
-            # Companies with $50B+ in cash (or $25B+ for Structural Transformers)
-            # have institutional-grade balance sheets; cap WACC at 9%.
-            total_cash_abs = (safe(info.get("totalCash"), 0) or 0) * fx_rate
-            cash_rich_wacc_applied = False
-            cash_rich_threshold = 25e9 if is_structural_transformer else 50e9
-            if total_cash_abs > cash_rich_threshold:
-                if wacc > 0.09:
-                    wacc = 0.09
-                    wacc_data["wacc"] = wacc
-                    cash_rich_wacc_applied = True
-
-            # ── Material Risk WACC Surcharge ──────────────────────────────────
-            # When catalyst scan found lawsuits / regulatory investigations,
-            # apply +1% to WACC to price in the added uncertainty.
-            if catalyst_wacc_risk > 0:
-                wacc = min(wacc + catalyst_wacc_risk, 0.20)
-                wacc_data["wacc"] = wacc
-
-            # ── Speculative / High-Growth WACC band (auto-calibration) ───────
-            # For pre-profit names, comparables-flagged growth-over-profit
-            # companies, very young high-growth IPOs, and deeply-negative
-            # operating margins, capital-structure WACC understates the
-            # true cost of equity (these stocks behave like venture-stage
-            # bets, not Russell 1000 index components). Force WACC into a
-            # 20-25% band so the DCF reflects the actual risk premium that
-            # institutional investors charge for these profiles.
-            wacc_speculative_applied = False
-            try:
-                _op_m  = safe(info.get("operatingMargins"))
-                _rev_g = safe(info.get("revenueGrowth"))
-                _age   = _company_age_years(info, stock)
-                _is_speculative = (
-                    comparables_model.get("used") or
-                    (_op_m is not None and _op_m < -0.05) or
-                    (_age is not None and _age < 3 and _rev_g and _rev_g > 0.30)
-                )
-                if _is_speculative:
-                    _wacc_pre = wacc
-                    wacc = max(min(wacc, 0.25), 0.20)
-                    wacc_data["wacc"] = wacc
-                    wacc_speculative_applied = (abs(wacc - _wacc_pre) > 1e-6)
-            except Exception:
-                pass
-
-            # Enforce minimum WACC − TGR spread to prevent Gordon Growth Model blow-up
-            # (small denominator creates astronomical terminal values)
-            min_spread = ind_params["wacc_spread"]
-            if wacc - tg < min_spread:
-                tg = round(wacc - min_spread, 4)
-
-            # ── Asset-Light Payment Network: WACC + TG hard pin ───────────────
-            # Visa / Mastercard / AXP have near-zero marginal cost per transaction,
-            # global duopoly pricing power, and secular cashless tailwinds, a profile
-            # that capital-structure WACC math systematically over-discounts.
-            # WACC pinned at 7.5% (low institutional risk for a global network duopoly).
-            # TG pinned at 3.5%, a meaningful premium above the 2.5% default that
-            # reflects cashless penetration tailwinds without triggering the 42× Gordon
-            # Growth explosion that a 5% TG / 7.5% WACC combination would cause.
-            # Backbone stage-1 extension is intentionally suppressed: the TG premium
-            # already encodes the long-run structural advantage; doubling up via a
-            # 10-year Stage-1 projection would double-count the same thesis.
-            if is_payment_network:
-                wacc = 0.075
-                wacc_data["wacc"] = wacc
-                if not user_tg_override:
-                    tg = 0.035
-                sector_val_label = (
-                    "Network Effect Valuation: Standard DCF applied to "
-                    "asset-light payment infrastructure."
-                )
-
-            # ── Backbone moat: forward-revenue growth source enrichment ──────
-            # For backbone moat companies, try to fetch the analyst forward revenue
-            # estimate and log it for transparency.  We do NOT scale base_fcf here
-            # because Stage 1 growth already projects forward revenue growth, scaling
-            # base_fcf on top of s1 would double-count the same expected uplift.
-            fwd_base_fcf  = base_fcf   # always equal to base_fcf
-
-            # ── Reconcile the base cash flow with the model that consumes it ──
-            # Everything downstream (base run, bull/bear, stress, sensitivity,
-            # the reverse DCF and the slider basis) reads fwd_base_fcf, so both
-            # corrections are applied once, here.
-            #
-            # 1. FCFF vs FCFE.  base_fcf is Yahoo `freeCashflow` = operating
-            #    cash flow - capex, and interest paid sits inside operating cash
-            #    flow, so it is an equity-side (post-interest) number.  But
-            #    run_dcf_single discounts at WACC *and* subtracts net debt,
-            #    which is the enterprise-side treatment.  Leverage was charged
-            #    twice: once in the cash flow, once in the net-debt bridge.
-            #    Every levered business was therefore systematically called
-            #    more overvalued than it is.  Add after-tax interest back to
-            #    convert to FCFF, which is what a WACC + net-debt model wants.
-            #
-            # 2. Stock-based compensation, if SUBTRACT_SBC_FROM_FCF.
-            _fcf_bridge = {"reported": round(fwd_base_fcf, 0) if fwd_base_fcf else None}
-            if fwd_base_fcf and fwd_base_fcf > 0:
-                def _stmt_line(stmt, *labels):
-                    if stmt is None or getattr(stmt, "empty", True):
-                        return None
-                    for lbl in labels:
-                        if lbl in stmt.index:
-                            v = safe(stmt.loc[lbl].iloc[0])
-                            if v is not None:
-                                return abs(float(v)) * fx_rate
-                    return None
-
-                _adj = fwd_base_fcf
-                _tr  = tax_rate if (tax_rate is not None and 0 <= tax_rate < 1) else 0.21
-
-                _iexp = _stmt_line(income_stmt, "Interest Expense Non Operating",
-                                   "Interest Expense")
-                if _iexp:
-                    _addback = _iexp * (1 - _tr)
-                    _adj += _addback
-                    _fcf_bridge["interest_addback"] = round(_addback, 0)
-
-                if SUBTRACT_SBC_FROM_FCF:
-                    _sbc = _stmt_line(cashflow, "Stock Based Compensation",
-                                      "Stock Based Compensation Expense")
-                    if _sbc:
-                        _adj -= _sbc
-                        _fcf_bridge["sbc_subtracted"] = round(_sbc, 0)
-
-                # Never let the adjustments drive the base non-positive: a
-                # negative base FCF makes the whole projection meaningless, and
-                # a heavily SBC-funded company is better served by the low
-                # confidence path than by a nonsense number.
-                if _adj > 0:
-                    fwd_base_fcf = _adj
-                else:
-                    _fcf_bridge["reverted"] = "adjusted base was <= 0"
-            _fcf_bridge["used"] = round(fwd_base_fcf, 0) if fwd_base_fcf else None
-            if is_backbone_moat and not s1_ov:
-                try:
-                    re_df = stock.revenue_estimate
-                    if re_df is not None and not re_df.empty and "+1y" in re_df.index:
-                        fwd_rev = safe(re_df.loc["+1y", "avg"])
-                        ttm_rev_for_label = rev_ttm or safe(info.get("totalRevenue"))
-                        if fwd_rev and ttm_rev_for_label and fwd_rev > ttm_rev_for_label:
-                            fwd_label = (
-                                f"Analyst fwd rev ${fwd_rev/1e9:.0f}B "
-                                f"(TTM ${ttm_rev_for_label/1e9:.0f}B)"
-                            )
-                            if growth_source:
-                                growth_source = growth_source + " · " + fwd_label
-                except Exception:
-                    pass
-
-            # ── Extended Stage 1 for Backbone moat / Structural Transformer ─────
-            # Both backbone moat and structural transformer companies sustain high
-            # growth for a full decade, run the entire projection at the Stage 1
-            # rate.  S2 still applies in bear/bull scenario runs for extra caution.
-            # Payment networks are excluded: their 3.5% TG premium already encodes
-            # the structural advantage; extending Stage 1 to 10 years would double-
-            # count the same thesis and produce unrealistically high terminal values.
-            backbone_stage1_years = (
-                yrs if (is_backbone_moat or is_structural_transformer) and not is_payment_network
-                else None
-            )
-
-            # ── Base case DCF (FCFF fallback) ────────────────────────────────
-            intrinsic_value, projected, enterprise_value, equity_value, pv_terminal = \
-                run_dcf_single(fwd_base_fcf, s1, s2, tg, wacc, yrs, info, fx_rate,
-                               stage1_years=backbone_stage1_years)
-
-            total_pv_fcf     = sum(p["pv"] for p in projected)
-            net_debt         = ((safe(info.get("totalDebt"), 0) or 0) - (safe(info.get("totalCash"), 0) or 0)) * fx_rate
-            margin_of_safety = ((intrinsic_value - price) / price * 100) if intrinsic_value and price else None
-
-            # Snapshot the pure DCF output + every input needed to replay it.
-            # The `/api/dcf/recompute` endpoint uses this so user-moved sliders
-            # produce numbers from the SAME formula that generated the base
-            # case, no drift between pristine and the first slider tick.
-            # Captured here, BEFORE bull/bear blending, sector overlays
-            # (biotech/banking) and consensus anchoring mutate intrinsic_value.
-            _pure_dcf_iv = round(intrinsic_value, 2) if intrinsic_value else None
-            _pure_dcf_shares = safe(
-                info.get("sharesOutstanding") or info.get("impliedSharesOutstanding"), 0
-            ) or 0
-            dcf_recompute_basis = {
-                "base_fcf":     float(fwd_base_fcf) if fwd_base_fcf else None,
-                "net_debt":     float(net_debt) if net_debt is not None else 0.0,
-                "shares":       float(_pure_dcf_shares) if _pure_dcf_shares else None,
-                "yrs":          int(yrs),
-                "stage1_years": int(backbone_stage1_years) if backbone_stage1_years else None,
-                "base_s1":      round(s1 * 100, 4) if s1 is not None else None,
-                "base_s2":      round(s2 * 100, 4) if s2 is not None else None,
-                "base_wacc":    round(wacc * 100, 4) if wacc is not None else None,
-                "base_tg":      round(tg * 100, 4) if tg is not None else None,
-                "base_iv":      _pure_dcf_iv,
-            }
-
-            fcf_chart = {
-                "projected": {
-                    "labels": [f"Y{p['year']}" for p in projected],
-                    "values": [round(p["fcf"] / 1e9, 2) for p in projected],
-                    "pvs":    [round(p["pv"]  / 1e9, 2) for p in projected],
-                }
-            }
-
-            # ── FIN 415 FCFE bottom-up model ──────────────────────────────────
-            # Runs alongside the FCFF base case.  When data is available, the
-            # FIN 415 Conservative Target (60/20/20 blend) replaces the primary IV.
-            # Ke (cost of equity) is used as the discount rate, no net-debt bridge.
-            fin415_inputs   = _extract_fin415_inputs(
-                info, income_stmt, cashflow, balance_sheet, fx_rate)
-            fin415_price        = None
-            fin415_fcfe_rows    = None
-            fin415_op_margins   = None
-            fin415_used         = False
-            fin415_bear_wacc_iv = None
-            fin415_bear_grow_iv = None
-            conservative_target = None
-
-            ke = wacc_data.get("coe", wacc)   # Cost of Equity from CAPM
-
-            if fin415_inputs and dcf_available:
-                # Year-by-year revenue growth: Stage 1 for first half, Stage 2 for rest
-                _rev_growths   = [s1 if y <= yrs // 2 else s2 for y in range(1, yrs + 1)]
-
-                # Cost lines are expressed as a fraction of THAT YEAR's revenue
-                # growth, not of Stage 1 forever.  Holding them at the Stage 1
-                # rate while revenue steps down to Stage 2 in year 6 made costs
-                # outgrow revenue for the whole back half of the projection:
-                # operating margin collapsed, terminal FCFE went negative, and
-                # _clamp_iv floored the result to price x 0.05 and presented it
-                # as a confident "severely overvalued".  It hit hardest exactly
-                # on the high-growth names the product is aimed at.
-                def _cost_curve(rev_growths):
-                    return {
-                        # COGS grows slightly slower than revenue → margin expansion
-                        "cogs": [g * 0.90 for g in rev_growths],
-                        # Operating leverage: fixed costs grow slower than revenue
-                        "fc":   [g * 0.65 for g in rev_growths],
-                        # D&A tracks capex intensity
-                        "da":   [g * 0.80 for g in rev_growths],
-                        # Asset base grows with CapEx
-                        "ppe":  [g * 0.85 for g in rev_growths],
-                    }
-
-                _curve         = _cost_curve(_rev_growths)
-                _cogs_growth   = _curve["cogs"]
-                _fc_growth     = _curve["fc"]
-                _da_growth     = _curve["da"]
-                _ppe_growth    = _curve["ppe"]
-                _amort_growth  = 0.02         # Amortisation: slow/flat, not revenue-linked
-                _ltd_growth    = -0.03        # Moderate debt paydown (-3%/yr)
-
-                # Ceiling on operating-margin expansion.  Allow up to 10pp above
-                # the base year, hard-capped at 45%, and never below where the
-                # company already operates (so a Visa-like 60%+ margin business
-                # is held flat rather than forced down).
-                _base_ebit   = (fin415_inputs["revenue"] - fin415_inputs["cogs"]
-                                - fin415_inputs["fixed_costs"] - fin415_inputs["da"])
-                _base_margin = (_base_ebit / fin415_inputs["revenue"]
-                                if fin415_inputs["revenue"] else 0.0)
-                _max_op_margin = max(_base_margin, min(_base_margin + 0.10, 0.45))
-
-                _f415_kwargs = dict(
-                    revenue_base    = fin415_inputs["revenue"],
-                    cogs_base       = fin415_inputs["cogs"],
-                    fixed_costs_base= fin415_inputs["fixed_costs"],
-                    da_base         = fin415_inputs["da"],
-                    amort_base      = fin415_inputs["amort"],
-                    ppe_base        = fin415_inputs["ppe"],
-                    ltd_base        = fin415_inputs["ltd"],
-                    interest_rate   = fin415_inputs["interest_rate"],
-                    tax_rate        = fin415_inputs["tax_rate"],
-                    shares          = fin415_inputs["shares"],
-                    rev_growths     = _rev_growths,
-                    cogs_growth     = _cogs_growth,
-                    fc_growth       = _fc_growth,
-                    da_growth       = _da_growth,
-                    amort_growth    = _amort_growth,
-                    ppe_growth      = _ppe_growth,
-                    ltd_growth      = _ltd_growth,
-                    ke              = ke,
-                    tgr             = tg,
-                    yrs             = yrs,
-                    max_op_margin   = _max_op_margin,
-                )
-
-                try:
-                    (fin415_price, fin415_fcfe_rows,
-                     _f415_tv, _f415_npv, fin415_op_margins) = run_fin415_fcfe(**_f415_kwargs)
-
-                    if fin415_price is not None:
-                        fin415_used = True
-
-                        # ── FIN 415 Scenario 1: WACC (Ke) + 3% ───────────────
-                        _kw_bear = {**_f415_kwargs, "ke": ke + 0.03}
-                        fin415_bear_wacc_iv, *_ = run_fin415_fcfe(**_kw_bear)
-
-                        # ── FIN 415 Scenario 2: Revenue growth − 2pp ─────────
-                        _rev_bear   = [max(g - 0.02, 0.0) for g in _rev_growths]
-                        _curve_bear = _cost_curve(_rev_bear)
-                        _kw_grow    = {**_f415_kwargs,
-                                       "rev_growths":  _rev_bear,
-                                       "cogs_growth":  _curve_bear["cogs"],
-                                       "fc_growth":    _curve_bear["fc"],
-                                       "da_growth":    _curve_bear["da"],
-                                       "ppe_growth":   _curve_bear["ppe"]}
-                        fin415_bear_grow_iv, *_ = run_fin415_fcfe(**_kw_grow)
-
-                        # ── FIN 415 Conservative Target (Scenario Analysis tab)
-                        # Formula: 0.60 × base + 0.20 × bear_wacc + 0.20 × bear_growth
-                        # Floor negative scenario prices to $0 (distressed floor)
-                        _bw = max(fin415_bear_wacc_iv, 0.0) if fin415_bear_wacc_iv is not None else fin415_price
-                        _bg = max(fin415_bear_grow_iv, 0.0) if fin415_bear_grow_iv is not None else fin415_price
-                        conservative_target = (0.60 * fin415_price
-                                               + 0.20 * _bw
-                                               + 0.20 * _bg)
-
-                        # Override primary intrinsic value with FIN 415 result
-                        intrinsic_value  = conservative_target
-                        margin_of_safety = ((intrinsic_value - price) / price * 100) if price else None
-                except Exception:
-                    fin415_used = False   # silent fallback to FCFF path
-
-            # ── Scenario weights ──────────────────────────────────────────────
-            if fin415_used:
-                # FIN 415 fixed weighting: 60% base / 20% bear-WACC / 20% bear-growth
-                _w_base, _w_bull, _w_bear = 0.60, 0.20, 0.20
-                _scenario_weight_note = "FIN 415: 60% base / 20% Ke+3% / 20% Rev−2%"
-                iv_bull = fin415_price                            # "Bull" = raw base
-                iv_bear = min(_bw, _bg) if fin415_used else intrinsic_value
-                # Scenario WACC labels (informational in UI)
-                wacc_bull = ke - 0.03
-                wacc_bear = ke + 0.03
-                s1_bull   = s1
-                s1_bear   = s1
-                bear_floored = bear_recalculated = bull_recalculated = False
-                bull_distressed = bear_distressed = False
-                # Distressed-equity floor: when FIN 415 produces zero/negative
-                # scenario values (a stressed scenario the model cannot price),
-                # replace with macro-stress floors so users see meaningful numbers:
-                #   bull → price × 1.10 (a modest +10% upside under reset assumptions)
-                #   bear → price × 0.85 (a 15% macro downside)
-                if iv_bull is not None and iv_bull <= 0:
-                    iv_bull = round(price * 1.10, 2) if price else 0.0
-                    bull_distressed = True
-                if iv_bear is not None and iv_bear <= 0:
-                    iv_bear = round(price * 0.85, 2) if price else 0.0
-                    bear_distressed = True
-                # Make scenario_net_debt available so any downstream stress code can use it
-                scenario_net_debt = bal_data["total_debt"] - bal_data["total_cash"]
-            else:
-                # ── Legacy dynamic FCF quality weights (fallback) ─────────────
-                scenario_net_debt = bal_data["total_debt"] - bal_data["total_cash"]
-                _neg_fcf_yrs  = sum(1 for f in fcf_series if f < 0) if fcf_series else 0
-                _fcf_margin_q = (base_fcf / rev_ttm_usd * 100) if base_fcf and rev_ttm_usd and rev_ttm_usd > 0 else 10.0
-                if _neg_fcf_yrs >= 2 or _fcf_margin_q < 3.0:
-                    _w_base, _w_bull, _w_bear = 0.45, 0.15, 0.40
-                    _scenario_weight_note = "bear-skewed (low FCF quality)"
-                elif _neg_fcf_yrs >= 1 or _fcf_margin_q < 8.0:
-                    _w_base, _w_bull, _w_bear = 0.50, 0.20, 0.30
-                    _scenario_weight_note = "bear-tilted (moderate FCF quality)"
-                else:
-                    _w_base, _w_bull, _w_bear = 0.50, 0.25, 0.25
-                    _scenario_weight_note = "balanced"
-
-                wacc_bull = max(wacc - 0.010, 0.04)
-                wacc_bear = min(wacc + 0.010, 0.18)
-
-                s1_bull = min(s1 * 1.5, 0.45)
-                s2_bull = max(s1_bull * 0.55, tg + 0.01)
-                tg_bull = min(tg + 0.005, ind_params["max_tg"])
-                iv_bull, _, _, _, _ = run_dcf_single(
-                    fwd_base_fcf, s1_bull, s2_bull, tg_bull, wacc_bull, yrs, info, fx_rate,
-                    net_debt_override=scenario_net_debt,
-                    stage1_years=backbone_stage1_years)
-
-                s1_bear = max(s1 * 0.50, 0.01)
-                s2_bear = max(s1_bear * 0.55, 0.005)
-                tg_bear = max(tg - 0.005, 0.010)
-                iv_bear, _, _, _, _ = run_dcf_single(
-                    fwd_base_fcf, s1_bear, s2_bear, tg_bear, wacc_bear, yrs, info, fx_rate,
-                    net_debt_override=scenario_net_debt,
-                    stage1_years=backbone_stage1_years)
-
-                bear_floored = False
-                if iv_bear is not None:
-                    floor_iv = _bear_floor_iv(info, sector, industry, fx_rate, ebitda_ttm)
-                    if floor_iv > 0 and iv_bear < floor_iv:
-                        iv_bear = floor_iv
-                        bear_floored = True
-
-                bull_recalculated = bear_recalculated = False
-                if price and intrinsic_value:
-                    if iv_bull is not None and abs(iv_bull - price) / price > 0.90:
-                        iv_bull = (iv_bull + intrinsic_value) / 2
-                        bull_recalculated = True
-                    if iv_bear is not None and abs(iv_bear - price) / price > 0.90:
-                        iv_bear = (iv_bear + intrinsic_value) / 2
-                        bear_recalculated = True
-
-                bull_distressed = bear_distressed = False
-                if iv_bull is not None and iv_bull < 0:
-                    iv_bull = 0.0
-                    bull_distressed = True
-                if iv_bear is not None and iv_bear < 0:
-                    iv_bear = 0.0
-                    bear_distressed = True
-
-            # ── Bear<Price Clamp (Universal Downside Floor) ───────────────────
-            # If the model's natural bear case still sits above current price
-            # (deeply undervalued stocks), run a stress-bear with severe assumptions.
-            # If even the stress scenario stays above price, hard-clamp to
-            # price × 0.85 so users always see a downside-risk number.
-            bear_stressed = False
-            if (price and price > 0 and iv_bear is not None
-                    and iv_bear >= price and not fin415_used):
-                try:
-                    _stress_s1   = max(s1 * 0.30, 0.005)
-                    _stress_s2   = max(_stress_s1 * 0.55, 0.005)
-                    _stress_tg   = max(tg - 0.005, 0.005)
-                    _stress_wacc = wacc + 0.05
-                    _stress_iv, _, _, _, _ = run_dcf_single(
-                        fwd_base_fcf, _stress_s1, _stress_s2, _stress_tg,
-                        _stress_wacc, yrs, info, fx_rate,
-                        net_debt_override=scenario_net_debt,
-                        stage1_years=backbone_stage1_years,
-                    )
-                    if _stress_iv is not None and _stress_iv < price:
-                        iv_bear = round(max(_stress_iv, 0.0), 2)
-                    else:
-                        iv_bear = round(price * 0.85, 2)
-                    bear_stressed = True
-                except Exception:
-                    iv_bear = round(price * 0.85, 2)
-                    bear_stressed = True
-            elif fin415_used and price and price > 0 and (iv_bear is None or iv_bear >= price):
-                # FIN 415 path: combined stress (Ke+5% AND rev_growths × 0.5).
-                # Reuses _f415_kwargs dict bundled in the FIN 415 wire-in block.
-                try:
-                    _stress_kwargs = dict(_f415_kwargs)
-                    _stress_kwargs["ke"]          = ke + 0.05
-                    _stress_kwargs["rev_growths"] = [max(g * 0.50, 0.0) for g in _rev_growths]
-                    _stress_iv, *_ = run_fin415_fcfe(**_stress_kwargs)
-                    if _stress_iv is not None and _stress_iv < price:
-                        iv_bear = round(max(_stress_iv, 0.0), 2)
-                    else:
-                        iv_bear = round(price * 0.85, 2)
-                    bear_stressed = True
-                except Exception:
-                    iv_bear = round(price * 0.85, 2)
-                    bear_stressed = True
-
-            # ── Probability-weighted fair value ───────────────────────────────
-            if all(v is not None for v in [intrinsic_value, iv_bull, iv_bear]):
-                iv_weighted = _w_base * intrinsic_value + _w_bull * iv_bull + _w_bear * iv_bear
-            else:
-                iv_weighted = intrinsic_value
-
-            # Update primary margin of safety to use weighted value
-            margin_of_safety = ((iv_weighted - price) / price * 100) if iv_weighted and price else None
-
-            scenarios = {
-                "base": {
-                    "value":  round(intrinsic_value, 2) if intrinsic_value is not None else None,
-                    "weight": round(_w_base * 100),
-                    "s1":     round(s1 * 100, 2),
-                    "wacc":   round(wacc * 100, 2),
-                    "upside": round((intrinsic_value - price) / price * 100, 1) if intrinsic_value is not None and price else None,
-                },
-                "bull": {
-                    "value":  round(iv_bull, 2) if iv_bull is not None else None,
-                    "weight": round(_w_bull * 100),
-                    "s1":     round(s1_bull * 100, 2),
-                    "wacc":   round(wacc_bull * 100, 2),
-                    "upside": round((iv_bull - price) / price * 100, 1) if iv_bull is not None and price else None,
-                    "recalculated": bull_recalculated,
-                    "distressed":   bull_distressed,
-                },
-                "bear": {
-                    "value":  round(iv_bear, 2) if iv_bear is not None else None,
-                    "weight": round(_w_bear * 100),
-                    "s1":     round(s1_bear * 100, 2),
-                    "wacc":   round(wacc_bear * 100, 2),
-                    "upside": round((iv_bear - price) / price * 100, 1) if iv_bear is not None and price else None,
-                    "floored":      bear_floored,
-                    "recalculated": bear_recalculated,
-                    "distressed":   bear_distressed,
-                    "stressed":     bear_stressed,
-                },
-                "weighted": round(iv_weighted, 2) if iv_weighted is not None else None,
-                "weighted_upside": round((iv_weighted - price) / price * 100, 1) if iv_weighted is not None and price else None,
-                "weight_basis": _scenario_weight_note,
-            }
-            intrinsic_value = round(iv_weighted, 2) if iv_weighted else intrinsic_value
-
-            # Negative equity value: net debt exceeds DCF enterprise value.
-            # Don't blank the card, fall through to emergency_iv so the user
-            # gets a defensible distress-anchored IV (analyst target, distressed
-            # P/B, or cash-only proxy) instead of an empty verdict.
-            if equity_value is not None and equity_value < 0:
-                dcf_warning = (
-                    f"Net debt (${abs(net_debt)/1e9:.1f}B) exceeds DCF enterprise value "
-                    f"(${enterprise_value/1e9:.1f}B), DCF equity value is negative. "
-                    "Showing distress-anchored valuation instead."
-                )
-                _e_iv, _e_lbl, _e_conf = _emergency_iv(
-                    info, fx_rate, sector, industry, analyst_target_price)
-                if _e_iv is not None:
-                    intrinsic_value     = _e_iv
-                    iv_source_label     = _e_lbl
-                    iv_confidence       = _e_conf
-                    margin_of_safety    = round((intrinsic_value - price) / price * 100, 1) if price else None
-                    scenarios           = None  # rebuilt by Synthetic Scenarios later
-                else:
-                    intrinsic_value  = None
-                    margin_of_safety = None
-                    scenarios        = None
-
-        # ── Sector-Specific Valuation ─────────────────────────────────────────
-        # Runs after DCF so we can blend (biotech) or override (banking) as needed.
-
-        if valuation_method == "biotech":
-            _bv, _bm = calc_biotech_val(
-                info, fx_rate, rev_ttm, analyst_target_price)
-            if _bv is not None:
-                if intrinsic_value is not None:
-                    # Positive FCF biotech: blend DCF 50% + EV/Revenue 50%
-                    intrinsic_value = round(0.50 * intrinsic_value + 0.50 * _bv, 2)
-                    sector_val_label = f"DCF 50% + {_bm} 50%"
-                else:
-                    intrinsic_value  = _bv
-                    sector_val_label = _bm
-                if intrinsic_value and price:
-                    margin_of_safety = round((intrinsic_value - price) / price * 100, 1)
-
-        elif valuation_method == "banking" and intrinsic_value is None:
-            # NEW (Universal DCF): run banking FCFE first (Net Income → equity CF),
-            # then blend 70% banking-DCF + 30% P/B book-value cross-check.
-            # Falls back to pure P/B if either side is unavailable.
-            _bk_wacc = wacc_data or calc_wacc(info, income_stmt, tax_rate, fx_rate)
-            _bk_ke   = _bk_wacc.get("coe") if _bk_wacc else None
-            _bk_dcf, _ = (run_banking_fcfe(info, fx_rate, _bk_ke, tg, yrs)
-                          if _bk_ke else (None, None))
-            _bkv, _bkm = calc_banking_val(info, fx_rate)
-
-            if _bk_dcf is not None and _bkv is not None:
-                intrinsic_value  = round(0.70 * _bk_dcf + 0.30 * _bkv, 2)
-                sector_val_label = f"Banking-DCF ({_bk_dcf:.2f}) 70% + {_bkm} 30%"
-                # Persist wacc_data so the result-dict picks up Ke for display
-                if wacc_data == {} or wacc_data.get("coe") is None:
-                    wacc_data = _bk_wacc
-            elif _bk_dcf is not None:
-                intrinsic_value  = _bk_dcf
-                sector_val_label = "Banking-DCF (Net Income → FCFE)"
-                if wacc_data == {} or wacc_data.get("coe") is None:
-                    wacc_data = _bk_wacc
-            elif _bkv is not None:
-                intrinsic_value  = _bkv
-                sector_val_label = _bkm
-            if intrinsic_value and price:
-                margin_of_safety = round((intrinsic_value - price) / price * 100, 1)
-
-        # ── Sultan Split (Consensus Anchor) ───────────────────────────────────
-        # Unconditionally blend 90% VALUS model IV + 10% analyst mean target
-        # whenever a positive analyst target exists.  The model keeps primacy;
-        # the Street view acts only as a gentle anchor (see _analyst_alignment_check).
-        consensus_anchor_pre_iv = None   # original IV before anchor blending
-        if intrinsic_value is not None:
-            intrinsic_value, analyst_adjusted, consensus_anchor_pre_iv = \
-                _analyst_alignment_check(intrinsic_value, analyst_target_price, price)
-            if analyst_adjusted and price:
-                margin_of_safety = round((intrinsic_value - price) / price * 100, 1)
-
-        # ── Scenario Sync after Sultan Split ──────────────────────────────────
-        # When the Sultan Split fired on the headline IV, keep the Scenario
-        # Analysis cards and the Bear/Base/Bull toggle consistent with it.
-        # Base → synced to the final intrinsic_value (post-split headline IV)
-        # Bull → individually anchored 70/30 only when it runs >30% above target
-        # Bear → individually anchored 70/30 only if it too exceeds the threshold
-        #        (conservative bear cases typically fall below it, left intact)
-        if analyst_adjusted and scenarios and analyst_target_price:
-            _at = float(analyst_target_price)
-
-            # Sync Base to the final displayed value so toggle ≡ card
-            scenarios["base"]["value"]  = intrinsic_value
-            scenarios["base"]["upside"] = margin_of_safety
-
-            # Individually anchor Bull and Bear
-            for _key in ("bull", "bear"):
-                _sv = scenarios[_key].get("value")
-                if _sv is not None and _sv > _at * 1.30:
-                    _blended = round(0.70 * _sv + 0.30 * _at, 2)
-                    scenarios[_key]["value"]  = _blended
-                    scenarios[_key]["upside"] = (
-                        round((_blended - price) / price * 100, 1) if price else None
-                    )
-
-            # Recompute probability-weighted fair value from anchored numbers
-            _bv = scenarios["base"]["value"]
-            _uv = scenarios["bull"]["value"]
-            _dv = scenarios["bear"]["value"]
-            if all(v is not None for v in [_bv, _uv, _dv]):
-                _new_w = round(0.50 * _bv + 0.25 * _uv + 0.25 * _dv, 2)
-                scenarios["weighted"]        = _new_w
-                scenarios["weighted_upside"] = (
-                    round((_new_w - price) / price * 100, 1) if price else None
-                )
-
-            scenarios["consensus_anchored"] = True
-
-        # The catalyst momentum premium multiplied the fair value by 1.05-1.10
-        # when a positive headline had appeared in the previous seven days.
-        # A news story is not a cash flow. The catalyst itself is still
-        # detected and still shown on the page; it no longer moves the number.
-        momentum_applied = False
-
-        # ── Absolute Zero Floor ───────────────────────────────────────────────
-        if intrinsic_value is not None:
-            intrinsic_value = max(round(intrinsic_value, 2), 0.0)
-
-        # ── Expectation Gap Engine ─────────────────────────────────────────────
-        # Reverse-DCF: solve for the growth rate the current market price implies,
-        # then surface the gap between what the market "believes" vs what our model
-        # forecasts.  Answers "where is the market wrong?" not just "what is this worth?"
-        expectation_gap = None
-        implied_growth_pct = None
-        if (dcf_available and price and price > 0
-                and base_fcf and base_fcf > 0
-                and s1 is not None and wacc):
-            try:
-                _s2_ratio = (s2 / s1) if (s1 and s1 > 0) else 0.55
-                _iv_pre   = consensus_anchor_pre_iv or intrinsic_value
-                _ag       = safe(info.get("earningsGrowth") or info.get("revenueGrowth"))
-
-                implied_g, _conv = solve_implied_growth(
-                    price          = price,
-                    base_fcf       = fwd_base_fcf,
-                    s2_ratio       = _s2_ratio,
-                    tg             = tg,
-                    wacc           = wacc,
-                    yrs            = yrs,
-                    info           = info,
-                    fx_rate        = fx_rate,
-                    net_debt_override = net_debt,
-                )
-                if implied_g is not None:
-                    implied_growth_pct = round(implied_g * 100, 1)
-                    # Suppress noise: if reverse-DCF converged to the lower
-                    # bound (≈0.0%), the result is unreliable for narrative.
-                    # Mark as None so downstream fallbacks use MOS-driven copy.
-                    if abs(implied_growth_pct) < 0.5:
-                        implied_growth_pct = None
-                    expectation_gap = build_expectation_gap(
-                        implied_g            = implied_g,
-                        model_g              = s1,
-                        price                = price,
-                        model_iv_pre_sultan  = _iv_pre,
-                        analyst_growth       = _ag,
-                        sector               = sector,
-                        yrs                  = yrs,
-                    )
-            except Exception:
-                pass   # silent, never break the main response
-
-        # ── Reality Reconciliation Layer ──────────────────────────────────────
-        # When the model is materially off from market price AND the sell-side
-        # consensus aligns with market (not the model), the model is missing
-        # something the simple DCF cannot capture (growth optionality, contracts,
-        # network effects, AI/robotics platform value, brand premiums).
-        # Only fires when implied growth from reverse-DCF is sector-credible.
-        reality_reconciled       = False
-        reality_pre_iv           = None
-        reality_reason           = None
-        if intrinsic_value is not None and price and price > 0:
-            _new_iv, reality_reconciled, reality_pre_iv, reality_reason = \
-                _reality_reconciliation(
-                    iv                       = intrinsic_value,
-                    price                    = price,
-                    analyst_target           = analyst_target_price,
-                    implied_g                = implied_growth_pct / 100 if implied_growth_pct is not None else None,
-                    sector                   = sector,
-                    industry                 = industry,
-                    is_structural_transformer = is_structural_transformer,
-                    moat_detected            = moat_detected,
-                )
-            if reality_reconciled:
-                _scale = (_new_iv / intrinsic_value) if intrinsic_value > 0 else 1.0
-                intrinsic_value = _new_iv
-                margin_of_safety = round((intrinsic_value - price) / price * 100, 1) if price else None
-                # Scale scenarios proportionally so Bear/Base/Bull stay coherent
-                if scenarios and isinstance(scenarios, dict):
-                    for _key in ("base", "bull", "bear"):
-                        _slot = scenarios.get(_key)
-                        if _slot and _slot.get("value") is not None:
-                            _new_v = round(_slot["value"] * _scale, 2)
-                            _slot["value"]  = _new_v
-                            _slot["upside"] = (
-                                round((_new_v - price) / price * 100, 1) if price else None
-                            )
-                    # Ensure Bear stays below price after scaling
-                    _bear_slot = scenarios.get("bear")
-                    if _bear_slot and _bear_slot.get("value") is not None:
-                        if _bear_slot["value"] >= price:
-                            _bear_slot["value"]  = round(price * 0.85, 2)
-                            _bear_slot["upside"] = round(-15.0, 1)
-                            _bear_slot["stressed"] = True
-                    if scenarios.get("weighted") is not None:
-                        scenarios["weighted"] = round(scenarios["weighted"] * _scale, 2)
-                        scenarios["weighted_upside"] = (
-                            round((scenarios["weighted"] - price) / price * 100, 1) if price else None
-                        )
-                    scenarios["reality_reconciled"] = True
-
-        # ── Cash-Rich + Debt + Coherence + Priced-For + Verdict ─────────────
-        # NOTE: these five layers must run AFTER multiples fallback finalises
-        # intrinsic_value (line ~3700+) since dcf_unavailable stocks (banks,
-        # negative-FCF micros) don't get an IV until then.  Kept defaults here.
-        is_cash_rich = False
-        cash_pct_of_mcap = None
-        cash_rich_narrative = None
-        _cr_prem = 0.0
-        debt_momentum = {"classification": "stable", "label": "Stable Capital Structure",
-                         "color": "neutral", "narrative": "", "premium_pct": 0.0,
-                         "flags": [], "debt_to_ebitda": None, "interest_coverage": None,
-                         "debt_trend_pct": None}
-        priced_for = None
-        is_mag7 = False
-        verdict_summary = None
-        _ceiling = None
-        _ceiling_label = None
-
-        # ── DCF Confidence Score ──────────────────────────────────────────────
-        # Assess model reliability BEFORE deciding whether to blend with multiples.
-        dcf_conf_level, dcf_conf_label, dcf_conf_strengths, dcf_conf_warnings = \
-            _calc_dcf_confidence(
-                info, sector, industry, fcf_series,
-                dcf_available, valuation_method
-            )
-
-        # ── Multiples fallback when DCF is unavailable ───────────────────────
-        # Triggered when: (a) no positive FCF, or (b) net debt exceeds DCF enterprise value.
-        # Never leaves the user without a value, industry multiples serve as the primary metric.
-        multiples_val    = None
-        multiples_method = None
-        multiples_reason = None
-        # Always compute multiples so we can use them for confidence blending too.
-        # Structural Transformers use a 35× EV/EBITDA (AI-platform multiple) rather
-        # than the standard auto 7× to reflect the robotics/software platform value.
-        _mult_v, _mult_m = calc_multiples_val(
-            info, sector, industry, fx_rate, ebitda_ttm,
-            moat_premium=moat_mult_premium,
-            override_ev_ebitda=35.0 if is_structural_transformer else None,
-        )
-        if intrinsic_value is None:
-            multiples_reason = (
-                "High Debt Profile" if (dcf_available and equity_value is not None and equity_value < 0)
-                else "Negative/Missing Free Cash Flow"
-            )
-            multiples_val    = _mult_v
-            multiples_method = _mult_m
-            if multiples_val and price:
-                multiples_mos = round((multiples_val - price) / price * 100, 1)
-            else:
-                multiples_mos = None
-            if _mult_v is not None:
-                # Multiples is now the primary signal, downgrade confidence
-                iv_source_label = f"Multiples ({_mult_m})" if _mult_m else "Multiples"
-                iv_confidence   = "medium"
-        else:
-            # ── Low-confidence blend: DCF + Multiples ─────────────────────────
-            # When model reliability is low AND multiples are available, blend the
-            # two approaches equally so users see a more anchored, conservative estimate.
-            # This prevents a fragile DCF from being taken as a precise price target.
-            if dcf_conf_level == "low" and _mult_v is not None:
-                _pre_blend_iv   = intrinsic_value
-                intrinsic_value = round(0.50 * intrinsic_value + 0.50 * _mult_v, 2)
-                multiples_val   = _mult_v
-                multiples_method = _mult_m
-                multiples_reason = (
-                    f"Low-Confidence Blend: DCF (${_pre_blend_iv:.2f}) 50% + "
-                    f"Multiples (${_mult_v:.2f}) 50%"
-                )
-                iv_source_label = "DCF + Multiples (50/50)"
-                iv_confidence   = "medium"
-                if price:
-                    margin_of_safety = round((intrinsic_value - price) / price * 100, 1)
-                multiples_mos = round((_mult_v - price) / price * 100, 1) if price else None
-            elif dcf_conf_level == "moderate" and _mult_v is not None:
-                # Moderate: show multiples alongside but don't blend IV
-                multiples_val    = _mult_v
-                multiples_method = _mult_m
-                multiples_mos    = round((_mult_v - price) / price * 100, 1) if price else None
-            else:
-                multiples_mos = None
-
-        # ── Sultan Split for multiples-only path ─────────────────────────────
-        # When DCF is unavailable and no IV was produced by the sector specialist,
-        # blend multiples_val 90% + analyst target 10% so the displayed value is
-        # anchored to the model first, with sell-side consensus as a gentle nudge.
-        if intrinsic_value is None and multiples_val and analyst_target_price:
-            _at_m = float(analyst_target_price)
-            if _at_m > 0:
-                _pre_mv           = multiples_val
-                intrinsic_value   = round(0.90 * multiples_val + 0.10 * _at_m, 2)
-                analyst_adjusted  = True
-                consensus_anchor_pre_iv = _pre_mv
-                if price:
-                    margin_of_safety = round((intrinsic_value - price) / price * 100, 1)
-                # Label the blend so the UI can show it
-                multiples_reason = (
-                    (multiples_reason + " · " if multiples_reason else "")
-                    + f"Sultan Split: 90% multiples (${_pre_mv:.2f}) + 10% analyst (${_at_m:.2f})"
-                )
-
-        # ── Emergency IV Cascade ─────────────────────────────────────────────
-        # Last resort: when DCF, multiples, and Sultan Split have all failed,
-        # try the four-tier cascade (analyst target → cash-only → distressed
-        # P/B → sector EV/Revenue).  Guarantees a defensible IV exists for
-        # every analyzed ticker that has a price, pre-revenue biotech, deep
-        # distress, ADRs with no FCF, etc.  Confidence is "low" by design.
-        if intrinsic_value is None:
-            _e_iv, _e_lbl, _e_conf = _emergency_iv(
-                info, fx_rate, sector, industry, analyst_target_price)
-            if _e_iv is not None:
-                intrinsic_value  = _e_iv
-                iv_source_label  = _e_lbl
-                iv_confidence    = _e_conf
-                if price:
-                    margin_of_safety = round((intrinsic_value - price) / price * 100, 1)
-                # Add a note so the UI surfaces what just happened
-                multiples_reason = (
-                    (multiples_reason + " · " if multiples_reason else "")
-                    + f"Emergency cascade: {_e_lbl}"
-                )
-
-        # ── Universal Scenario Synthesis ──────────────────────────────────────
-        # When DCF Bear/Base/Bull were not built (banking, biotech, multiples-only),
-        # synthesise scenarios from the final IV so every stock has all three cards.
-        # Guarantee: Bear < current price; Base ≈ IV; Bull = booming case.
-        if scenarios is None and intrinsic_value is not None and price and price > 0:
-            _syn_base = round(intrinsic_value, 2)
-            _syn_bull = round(intrinsic_value * 1.25, 2)
-            # Bear must be below the current market price
-            _syn_bear_cand = round(intrinsic_value * 0.76, 2)
-            _syn_bear = min(_syn_bear_cand, round(price * 0.87, 2))
-            _syn_bear = max(round(_syn_bear, 2), 0.01)
-            _syn_w    = round(0.60 * _syn_base + 0.20 * _syn_bull + 0.20 * _syn_bear, 2)
-            scenarios = {
-                "base": {
-                    "value":  _syn_base,
-                    "weight": 60,
-                    "upside": round((_syn_base - price) / price * 100, 1),
-                },
-                "bull": {
-                    "value":  _syn_bull,
-                    "weight": 20,
-                    "upside": round((_syn_bull - price) / price * 100, 1),
-                },
-                "bear": {
-                    "value":  _syn_bear,
-                    "weight": 20,
-                    "upside": round((_syn_bear - price) / price * 100, 1),
-                },
-                "weighted":        _syn_w,
-                "weighted_upside": round((_syn_w - price) / price * 100, 1),
-                "synthetic":       True,   # flag so UI can add a note if needed
-            }
-
-        # ══════════════════════════════════════════════════════════════════════
-        # FINAL POLISH LAYERS, run on whatever the model has now (DCF, multiples,
-        # banking, biotech, anything).  Order: Cash-Rich → Debt → Coherence →
-        # Priced-For → Verdict Summary.
-        # ══════════════════════════════════════════════════════════════════════
-
-        # ── Cash-Rich Premium (3 signals: net-cash, absolute hoard, FCF coverage)
-        _cr_prem, is_cash_rich, cash_pct_of_mcap, cash_rich_narrative = \
-            _cash_rich_premium(info, fx_rate,
-                               (safe(info.get("marketCap"), 0) or 0) * fx_rate,
-                               base_fcf=base_fcf,
-                               sector=sector, industry=industry)
-        # Skip polish layers when IV came from the emergency cascade (analyst
-        # target / cash-only / distressed P/B).  Multiplying a distressed
-        # anchor by a cash-rich premium defeats the whole "low confidence"
-        # signal and inflates the IV with no model basis.
-        # The cash-rich premium multiplied the fair value again for companies
-        # holding a lot of net cash. That cash is already in the model: net
-        # debt is subtracted from enterprise value to get to equity value, so
-        # a net-cash balance sheet raises the DCF result on its own. Counting
-        # it a second time as a percentage premium was double-counting.
-        # is_cash_rich / cash_pct_of_mcap / the narrative all still ship.
+            # Without sales or profits there is nothing to model. What similar
+            # companies trade for goes out as multiples_val, a rough guide, and
+            # never as VALUS's own estimate or the reason for a verdict.
+            iv_source_label, iv_confidence = "Not valued", "low"
+        if not valued:
+            dcf_warning = ((engine or {}).get("reason")
+                           or "There is not enough sales or profit yet for a cash flow model.")
+        margin_of_safety = (round((intrinsic_value / price - 1) * 100, 1)
+                            if intrinsic_value is not None else None)
+        dcf_available = valued and engine["method"] == "cash_flow"
+        dcf_conf_level = engine["confidence"] if valued else "low"
+        dcf_conf_label = {"high": "High confidence", "moderate": "Moderate confidence"}.get(
+            dcf_conf_level, "Low confidence")
+        dcf_conf_warnings = list(engine["notes"]) if valued else [dcf_warning]
+        dcf_conf_strengths = _model_strengths(engine, engine_inputs) if valued else []
+
+        is_cash_rich, cash_pct_of_mcap = _net_cash_share(bal_data, engine_inputs["market_cap"], sector)
 
         # ── Debt + Momentum Classifier ─────────────────────────────────────────
-        debt_momentum = _debt_momentum_classifier(info, balance_sheet, fcf_series, price_history)
-        # Same treatment for the debt-momentum premium: deleveraging is a real
-        # signal and the classifier still runs and still reports, but a company
-        # paying down debt shows up in the cash-flow forecast rather than in a
-        # multiplier bolted onto the answer.
+        # A lender's debt is its raw material, so the ratios mean nothing for one.
+        debt_momentum = (None if valuation_method == "book_value" else
+                         _debt_momentum_classifier(info, balance_sheet, fcf_series, price_history))
 
-        # ── IV Sanity Clamp ───────────────────────────────────────────────────
-        # Single chokepoint every IV-producing path goes through.  Floor at
-        # 5% of price (or $0.01); ceiling at max(6× price, 2.5× analyst target).
-        # Catches nonsense in both directions: 19,000% MOS upper-tail bugs
-        # AND $0.01 IVs from a broken multiples calc on the lower-tail.
-        # Applied AFTER emergency_iv too, it's the universal sanity envelope.
-        _iv_collapsed = False   # True when the pre-clamp DCF produced 0/negative IV
-        if intrinsic_value is not None and price and price > 0:
-            _iv_pre_clamp = intrinsic_value
-            # A 0 or negative pre-clamp IV means the DCF/multiples genuinely failed to
-            # produce a value (ADRs like BABA, pre-revenue names like SMR). The clamp
-            # floors it to price×0.05, which would otherwise masquerade as a confident
-            # "−95% overvalued", flag it so the UI shows "can't value reliably" instead.
-            _iv_collapsed = (_iv_pre_clamp is not None and _iv_pre_clamp <= 0)
-            intrinsic_value = _clamp_iv(intrinsic_value, price, analyst_target_price)
-            if intrinsic_value != _iv_pre_clamp:
-                margin_of_safety = round((intrinsic_value - price) / price * 100, 1)
-                if scenarios:
-                    # Only rescale scenarios proportionally when the pre-clamp IV is a
-                    # usable positive number. When it's 0 or negative (broken multiples
-                    # / emergency cascade, e.g. SMR, BABA, FLY) the scenario values are
-                    # meaningless, so drop them rather than (a) dividing by zero, which
-                    # used to crash the WHOLE analysis, or (b) showing $0 bull/base/bear.
-                    if _iv_pre_clamp and _iv_pre_clamp > 0:
-                        _factor = intrinsic_value / _iv_pre_clamp
-                        for _k in ("base", "bull", "bear"):
-                            _slot = scenarios.get(_k)
-                            if _slot and _slot.get("value") is not None:
-                                _slot["value"]  = round(_slot["value"] * _factor, 2)
-                                _slot["upside"] = round((_slot["value"] - price) / price * 100, 1)
-                        if scenarios.get("weighted") is not None:
-                            scenarios["weighted"] = round(scenarios["weighted"] * _factor, 2)
-                            scenarios["weighted_upside"] = round((scenarios["weighted"] - price) / price * 100, 1)
-                    else:
-                        scenarios = None
+        # ── Verdict ───────────────────────────────────────────────────────────
+        priced_for = _verdict_for(intrinsic_value, iv_range_low, iv_range_high, price, dcf_warning,
+                                  confidence=dcf_conf_level)
 
-        # A collapsed (0/negative pre-clamp) IV is not a confident verdict, the model
-        # couldn't value the name. Downgrade confidence so the UI suppresses the
-        # misleading "−95% overvalued" and shows a data-quality note instead.
-        if _iv_collapsed:
-            iv_confidence = "low"
-
-        # The scenario coherence enforcer used to clamp bear into
-        # [base x 0.65, base x 0.85] and bull into [base x 1.10, base x 1.50],
-        # which manufactured a tidy-looking spread the model had not produced.
-        # Bear and bull are separate DCF runs; they are now reported as they
-        # come out. The base value is still synced to the headline so the three
-        # numbers describe the same valuation.
-        if scenarios and intrinsic_value is not None:
-            scenarios.setdefault("base", {})
-            scenarios["base"]["value"]  = round(float(intrinsic_value), 2)
-            scenarios["base"]["upside"] = (
-                round((intrinsic_value - price) / price * 100, 1) if price else None)
-
-        # ── "Priced For" Verdict ──────────────────────────────────────────────
-        _ceiling, _ceiling_label = _sector_growth_ceiling(
-            sector, industry,
-            is_structural_transformer=is_structural_transformer,
-            moat_detected=moat_detected,
-        )
-        # Strategic asset ceiling lift, sovereign capital lets these names
-        # plausibly grow above their nominal sector ceiling.
-        # (The strategic ceiling lift that used to run here is removed with the
-        # rest of the strategic math; the sector ceiling is now the sector's.)
-
-        # The strategic IV floor lived here.  It computed three floors
-        # (subsidy-adjusted DCF, a book-value multiple, a peer EV/Revenue
-        # multiple, plus a price-multiple floor of price x 0.85-0.90) and took
-        # the MAX against the model's own answer -- so by construction it could
-        # only ever raise the fair value, never lower it.  On LMT that produced
-        # an intrinsic value of $1,044 against a $528 price: a +98% margin of
-        # safety that came from the floor, not from the cash flows.  Deleted.
-        # The strategic classification survives as narrative on the payload.
-        strategic_floor_applied = False
-        strategic_floor_payload = None
-
-        priced_for = _priced_for_verdict(
-            implied_g       = (implied_growth_pct / 100) if implied_growth_pct is not None else None,
-            sector_ceiling  = _ceiling,
-            price           = price,
-            iv              = intrinsic_value,
-            margin_of_safety = margin_of_safety,
-        )
-
-        # Strategic Discount override, when a strategic asset prints a
-        # negative MOS but the market signal says "discount, not warning,"
-        # the standard Modestly Overvalued / Overvalued / Speculative tier mislabels
-        # it.  Promote to a "Strategic Discount" tier (green) with narrative.
-        #
-        # Two trigger paths:
-        #   1. Mature strategic names (MU, INTC, LMT), low forward P/E
-        #      relative to peers signals the market is discounting a
-        #      sovereign-backstopped franchise.
-        #   2. Pre-revenue strategic names (JOBY, ACHR, RKLB), forward P/E
-        #      is negative or missing because there's no positive earnings
-        #      yet; the franchise thesis is the whole story.  Trigger when
-        #      the strategic floor was applied AND analyst target sits
-        #      meaningfully above current price (sell-side already sees it).
-        # This block used to REPLACE the verdict tier with a green "Strategic
-        # Discount" whenever a listed name printed a negative margin of safety
-        # and a low forward P/E -- so the tier stopped describing the number
-        # printed next to it.  It now only produces a note.
+        # A note for listed strategic names on a low multiple. It never changes the
+        # verdict or the number.
         strategic_note = None
         if (strategic and priced_for and margin_of_safety is not None
                 and margin_of_safety < 0):
@@ -12009,30 +8516,9 @@ def analyze():
                         "for either fact."
                     )
         is_mag7 = _is_mag7(ticker)
-
-        # ── Verdict Summary (clean numbered "why" explanation) ────────────────
-        try:
-            verdict_summary = _build_verdict_summary(
-                ticker                 = ticker,
-                priced_for             = priced_for,
-                implied_growth_pct     = implied_growth_pct,
-                model_growth_pct       = round(s1 * 100, 1) if s1 is not None else None,
-                sector_ceiling_pct     = round(_ceiling * 100, 1) if _ceiling else None,
-                sector_ceiling_label   = _ceiling_label,
-                price                  = price,
-                iv                     = intrinsic_value,
-                margin_of_safety       = margin_of_safety,
-                analyst_target         = analyst_target_price,
-                debt_momentum          = debt_momentum,
-                is_cash_rich           = is_cash_rich,
-                cash_pct_of_mcap       = cash_pct_of_mcap,
-                is_mag7                = is_mag7,
-                is_structural_transformer = is_structural_transformer,
-                survival_floor         = bool(strategic and strategic.get("survival_floor")),
-                strategic_floor        = strategic_floor_payload,
-            )
-        except Exception:
-            verdict_summary = None
+        verdict_summary = _verdict_summary(
+            ticker, engine if valued else None, priced_for, price, intrinsic_value,
+            iv_range_low, iv_range_high, analyst_target_price)
 
         # ── Per-ticker Lynch Verdict via Claude Haiku ─────────────────────────
         # Always best-effort: a Haiku outage must NEVER break the valuation.
@@ -12131,244 +8617,13 @@ def analyze():
                 dcf_conf_warnings,
             )
 
-        # ── AI-adjusted IV (the "VALUS" number) ─────────────────────────
-        # When Haiku returned bounded dcf_tweaks, apply them to s1 and WACC
-        # inside the industry guardrails, then re-run run_dcf_single() to
-        # get a second IV that captures the AI's read on news, sovereign
-        # capital, and the demand cycle.  The deterministic DCF IV stays
-        # the headline number; this one renders alongside it.
-        ai_adjusted_iv      = None
-        ai_adjusted_mos     = None
-        ai_dcf_tweaks_meta  = None
-        try:
-            tweaks = lynch_verdict.get("dcf_tweaks") if isinstance(lynch_verdict, dict) else None
-            if (tweaks and intrinsic_value is not None and price
-                    and s1 is not None and wacc is not None and tg is not None
-                    and fwd_base_fcf and ind_params):
-                g_delta = float(tweaks.get("growth_delta_pp") or 0.0) / 100.0
-                w_delta = float(tweaks.get("wacc_delta_pp") or 0.0) / 100.0
-                adj_s1  = max(0.0, min(s1 + g_delta, ind_params["max_s1"]))
-                adj_wacc = max(ind_params["min_wacc"], wacc + w_delta)
-                # Maintain wacc-tg spread floor so terminal-value math stays sane.
-                if adj_wacc - tg < ind_params["wacc_spread"]:
-                    adj_wacc = tg + ind_params["wacc_spread"]
-                ai_iv_raw, *_ = run_dcf_single(
-                    fwd_base_fcf, adj_s1, s2, tg, adj_wacc, yrs, info, fx_rate,
-                    stage1_years=backbone_stage1_years,
-                )
-                if ai_iv_raw is not None and ai_iv_raw > 0:
-                    # +50% sanity cap relative to base DCF IV, industry
-                    # guardrails should keep us inside this, but defends
-                    # against pathological inputs.
-                    cap = intrinsic_value * 1.50
-                    capped = ai_iv_raw > cap
-                    ai_iv_final = min(ai_iv_raw, cap)
-                    # Never let the AI lower the headline; if it would, drop it.
-                    if ai_iv_final >= intrinsic_value:
-                        ai_adjusted_iv  = round(ai_iv_final, 2)
-                        ai_adjusted_mos = round((ai_adjusted_iv - price) / price * 100, 1)
-                        ai_dcf_tweaks_meta = {
-                            "growth_delta_pp": round(g_delta * 100, 2),
-                            "wacc_delta_pp":   round(w_delta * 100, 2),
-                            "rationale":       tweaks.get("rationale", ""),
-                            "base_iv":         round(intrinsic_value, 2),
-                            "uplift_pct":      round((ai_iv_final - intrinsic_value) / intrinsic_value * 100, 1),
-                            "capped":          bool(capped),
-                        }
-        except Exception:
-            ai_adjusted_iv = None
-            ai_adjusted_mos = None
-            ai_dcf_tweaks_meta = None
+        methodology_steps = _methodology_steps(engine) if valued else None
 
-        # ── Methodology Steps (for the new "How VALUS calculated this" panel)
-        # Each step is a row showing the actual numbers used for THIS stock.
-        # Steps that didn't fire are emitted as `active: False` so the UI can
-        # grey them out instead of hiding them, users see the full menu.
-        try:
-            _shares = safe(bal_data.get("shares"), 0) if bal_data else 0
-            methodology_steps = [
-                {
-                    "step": 1,
-                    "label": "Free Cash Flow base",
-                    "value": base_fcf,
-                    "format": "currency_b",
-                    "active": bool(base_fcf),
-                    "detail": fcf_source or "Source: TTM cash flow statement",
-                },
-                {
-                    "step": 2,
-                    "label": "Forecasted growth",
-                    "value": None,
-                    "format": "compound",
-                    "active": (s1 is not None and s1 > 0.005),  # >0.5%
-                    "detail": (f"Stage 1 (yrs 1-5): {s1*100:.1f}% · "
-                               f"Stage 2 (yrs 6-10): {s2*100:.1f}% · "
-                               f"Terminal: {tg*100:.1f}%")
-                              if (s1 and s2 and s1 > 0.005) else
-                              "Growth assumptions unavailable, DCF used multiples-based or sector-specific path.",
-                    "extra": {
-                        "stage1_pct": round(s1*100, 1) if s1 and s1 > 0.005 else None,
-                        "stage2_pct": round(s2*100, 1) if s2 and s2 > 0.005 else None,
-                        "terminal_pct": round(tg*100, 1),
-                        "growth_source": growth_source,
-                    },
-                },
-                {
-                    "step": 3,
-                    "label": "Discount rate (WACC)",
-                    "value": wacc_data.get("wacc") if wacc_data else None,
-                    "format": "percent",
-                    "active": bool(wacc_data and wacc_data.get("wacc")),
-                    "detail": (f"Cost of Equity {wacc_data.get('coe', 0)*100:.1f}% · "
-                               f"Cost of Debt {wacc_data.get('cod', 0)*100:.1f}%"
-                               if wacc_data else ", "),
-                },
-                {
-                    "step": 4,
-                    "label": "Enterprise value (PV of FCF + Terminal)",
-                    "value": enterprise_value,
-                    "format": "currency_b",
-                    "active": bool(enterprise_value),
-                    "detail": (f"Stage PV: ${(total_pv_fcf or 0)/1e9:.1f}B · "
-                               f"Terminal PV: ${(pv_terminal or 0)/1e9:.1f}B"
-                               if (total_pv_fcf or pv_terminal) else ", "),
-                },
-                {
-                    "step": 5,
-                    "label": "Less net debt",
-                    "value": -(net_debt or 0),
-                    "format": "currency_b",
-                    "active": bool(net_debt),
-                    "detail": (f"${(safe(info.get('totalDebt'), 0) or 0)/1e9:.0f}B debt − "
-                               f"${(safe(info.get('totalCash'), 0) or 0)/1e9:.0f}B cash"),
-                },
-                {
-                    "step": 6,
-                    "label": "Per-share fair value (pre-layers)",
-                    "value": consensus_anchor_pre_iv,
-                    "format": "currency",
-                    "active": bool(consensus_anchor_pre_iv),
-                    "detail": f"Equity value ÷ {_shares/1e9:.2f}B shares" if _shares else ", ",
-                },
-                {
-                    "step": 7,
-                    "label": "Reality Reconciliation",
-                    "value": None,
-                    "format": "delta_pct",
-                    "active": reality_reconciled,
-                    "detail": (reality_reason or
-                               "Gap below 25% threshold or analyst agrees with model, no blend applied."),
-                    "extra": {"pre_iv": reality_pre_iv} if reality_reconciled else None,
-                },
-                {
-                    "step": 8,
-                    "label": "Balance-sheet cash",
-                    "value": None,
-                    "format": "none",
-                    "active": False,
-                    "detail": (cash_rich_narrative + " This is context only: net "
-                               "cash is already subtracted from enterprise value "
-                               "in step 5, so it is not added again here."
-                               ) if cash_rich_narrative else
-                              "No unusual net-cash position.",
-                },
-                {
-                    "step": 9,
-                    "label": "Debt trend",
-                    "value": None,
-                    "format": "none",
-                    "active": False,
-                    "detail": ((debt_momentum.get("narrative") + " Reported as "
-                                "context; deleveraging shows up in the cash-flow "
-                                "forecast rather than as a premium on the answer.")
-                               if debt_momentum and debt_momentum.get("narrative")
-                               else "No deleveraging signal detected."),
-                },
-                {
-                    "step": 10,
-                    "label": "Sultan Split (90% model · 10% analyst)",
-                    "value": intrinsic_value,
-                    "format": "currency",
-                    "active": bool(analyst_adjusted),
-                    "detail": (f"Pre-blend: ${consensus_anchor_pre_iv:.2f} · "
-                               f"Analyst target: ${analyst_target_price:.2f}"
-                               if (consensus_anchor_pre_iv and analyst_target_price)
-                               else "No analyst target available, split skipped."),
-                },
-            ]
-        except Exception:
-            methodology_steps = None
-
-        # ── Sector / P/E context notes ────────────────────────────────────────
+        # ── Notes under the assumptions ───────────────────────────────────────
         pe_ttm    = safe(info.get("trailingPE"))
-        dcf_notes = get_dcf_notes(sector, industry, pe_ttm, dcf_available)
-
-        # Add note when industry guardrails were applied
-        if dcf_available and ind_class != "default":
-            adj_parts = []
-            if not user_tg_override:
-                adj_parts.append(f"terminal growth capped at {tg*100:.1f}%")
-            adj_parts.append(f"WACC floor {ind_params['min_wacc']*100:.1f}%")
-            adj_parts.append(f"Stage 1 cap {ind_params['max_s1']*100:.0f}%")
-            _ind_class_label = {
-                "payment_network": "Network Effect",
-                "structural_transformer": "Structural Transformer",
-            }.get(ind_class, ind_class.capitalize())
-            dcf_notes.insert(0, {
-                "type": "info",
-                "text": (f"{_ind_class_label} industry adjustments applied: "
-                         + ", ".join(adj_parts) + ". "
-                         "These prevent sector distortions in the Gordon Growth Model.")
-            })
-
-        # ── Confidence warnings → dcf_notes ──────────────────────────────────
-        # Insert confidence warnings at the top of the notes stack so users see
-        # the reliability context before reading the contextual sector notes.
-        for warn_text in dcf_conf_warnings:
-            dcf_notes.insert(0, {"type": "warn", "text": warn_text})
-        # A failed FX lookup outranks every other caveat: it can be wrong by
-        # the entire currency ratio.
-        if dcf_conf_warnings_fx:
-            dcf_notes.insert(0, {"type": "warn", "text": dcf_conf_warnings_fx})
-
-        # ── Analyst Consensus Cross-Reference Note ────────────────────────────
-        # Explain large divergences between VALUS model IV and sell-side consensus.
-        div_note = _analyst_divergence_note(
-            intrinsic_value, analyst_target_price, price,
-            rev_growth_pct, safe(info.get("forwardPE"))
-        )
-        if div_note:
-            dcf_notes.append(div_note)
-
-        # ── Terminal Value % warning ──────────────────────────────────────────
-        # High TV% means the valuation is almost entirely driven by a terminal
-        # assumption rather than observable near-term cash flows.
-        terminal_value_share = None
-        if enterprise_value and pv_terminal and enterprise_value > 0:
-            terminal_value_share = round(pv_terminal / enterprise_value * 100, 1)
-            # Threshold lowered from 85%: above roughly 70% the fair value is
-            # mostly an assumption about year 11 onward rather than anything
-            # observable, and that is precisely when the user needs telling.
-            if terminal_value_share > 70:
-                dcf_notes.append({
-                    "type": "warn",
-                    "text": (
-                        f"Terminal value accounts for {terminal_value_share}% of enterprise "
-                        "value, so most of this fair value rests on what happens after year "
-                        "10 rather than on cash flows anyone can observe today. Small changes "
-                        "to the discount rate or the terminal growth rate move it a lot."
-                    ),
-                })
-
-        # ── Default growth source note ────────────────────────────────────────
-        if growth_source and "Default" in growth_source:
-            dcf_notes.append({
-                "type": "info",
-                "text": (
-                    "No analyst coverage or historical FCF trend was available. "
-                    "Stage 1 growth defaulted to 6%, treat this estimate with extra caution."
-                ),
-            })
+        dcf_notes = [{"type": "warn", "text": w} for w in
+                     ([dcf_conf_warnings_fx] if dcf_conf_warnings_fx else [])
+                     + (dcf_conf_warnings if valued else []) if w]
 
         # ── PEG ratio ─────────────────────────────────────────────────────────
         peg = safe(info.get("pegRatio"))
@@ -12392,154 +8647,6 @@ def analyze():
         def f2(v, d=2):
             x = safe(v)
             return round(x, d) if x is not None else None
-
-        # ── Sensitivity Grid (3×3 WACC / TG) ─────────────────────────────────
-        # Compute intrinsic value across ±1% WACC and ±0.5pp TG shifts.
-        # Gives users a quick feel for how sensitive the valuation is to assumptions.
-        sensitivity_grid = None
-        if dcf_available and base_fcf and wacc and tg and s1 and s2:
-            try:
-                _wacc_deltas = [-0.010, 0.0, 0.010]
-                _tg_deltas   = [-0.005, 0.0, 0.005]
-                _grid_rows = []
-                for _dw in _wacc_deltas:
-                    _row = []
-                    for _dt in _tg_deltas:
-                        _gw = round(wacc + _dw, 4)
-                        _gt = round(tg  + _dt, 4)
-                        # Ensure WACC > TG (Gordon Growth stability)
-                        if _gw <= _gt:
-                            _gt = _gw - 0.005
-                        _giv, _, _, _, _ = run_dcf_single(
-                            base_fcf, s1, s2, _gt, _gw, yrs, info, fx_rate,
-                            net_debt_override=net_debt,
-                            stage1_years=backbone_stage1_years,
-                        )
-                        _row.append(round(_giv, 2) if _giv else None)
-                    _grid_rows.append(_row)
-                sensitivity_grid = {
-                    "wacc_labels": [f"{(wacc + d)*100:.1f}%" for d in _wacc_deltas],
-                    "tg_labels":   [f"{(tg   + d)*100:.1f}%" for d in _tg_deltas],
-                    "values":      _grid_rows,
-                }
-            except Exception:
-                sensitivity_grid = None
-
-        # ── Fair-value RANGE ──────────────────────────────────────────────────
-        # The headline used to be a single number to the cent. It never
-        # deserved that precision: a 1 percentage-point change in the discount
-        # rate moves this model's answer by 17-40%, which is wider than most of
-        # the mispricings the number is used to identify.
-        #
-        # The 3x3 grid above already prices the company across +/-1pp of WACC
-        # and +/-0.5pp of terminal growth. Those are not exotic scenarios, they
-        # are the ordinary uncertainty in two inputs nobody can observe. So the
-        # range IS the answer, and the point estimate is just its centre.
-        #
-        # The grid runs the pure DCF, while the headline may have come through
-        # FIN 415 or a multiples path, so the grid is used for its *shape* and
-        # rescaled onto whatever the headline actually is. The scale is bounded
-        # and the range is force-widened to contain the headline, so the number
-        # on the page can never sit outside its own range.
-        iv_range_low = iv_range_high = iv_range_width_pct = None
-        if (sensitivity_grid and intrinsic_value and intrinsic_value > 0
-                and iv_confidence != "low"):
-            try:
-                _flat = [v for _row in sensitivity_grid["values"] for v in _row
-                         if v is not None and v > 0]
-                _centre = sensitivity_grid["values"][1][1]   # unshifted WACC + TG
-                if len(_flat) >= 5 and _centre and _centre > 0:
-                    _scale = max(0.2, min(intrinsic_value / _centre, 5.0))
-                    _lo = min(_flat) * _scale
-                    _hi = max(_flat) * _scale
-                    _lo = min(_lo, intrinsic_value)
-                    _hi = max(_hi, intrinsic_value)
-                    # Whole dollars above $10: cents on a range this wide are
-                    # false precision twice over.
-                    _r = (lambda v: round(v) if v >= 10 else round(v, 2))
-                    iv_range_low, iv_range_high = _r(_lo), _r(_hi)
-                    iv_range_width_pct = round(
-                        (iv_range_high - iv_range_low) / intrinsic_value * 100, 1)
-            except Exception:
-                iv_range_low = iv_range_high = iv_range_width_pct = None
-
-        # Bear / base / bull are re-expressed on the same band. They used to be
-        # independent DCF runs at different growth rates, which near the
-        # WACC-minus-terminal-growth cliff produced bear cases at a thirteenth
-        # of the base value (LMT: bear $81 against base $1,047). A downside
-        # case that implies a 92% loss is not information. Anchoring all three
-        # to the sensitivity band means the scenario strip and the headline
-        # range can never tell the user two different stories.
-        if scenarios is not None and iv_range_low and iv_range_high:
-            # The assumptions shown on each card have to be the ones that
-            # produced its value.  This loop used to overwrite value/upside/basis
-            # and leave `wacc` and `s1` behind from the superseded FIN 415 runs,
-            # which priced bear at Ke+3 and bull at Ke-3.  The card then read
-            # "the same forecast, discounted one percentage point higher" above
-            # a WACC twelve points off the base (NVDA: bull labelled 15.3%
-            # against a 9.0% base, while showing a value *above* base -- a
-            # higher discount rate cannot produce a higher value, so the number
-            # visibly did not belong to the card it sat on).
-            #
-            # The band comes off the 3x3 grid, which moves WACC by +/-1pp and
-            # terminal growth by +/-0.5pp and holds both growth stages fixed.
-            # So each card is that corner, and says so.
-            for _k, _v, _dw, _dt in (("bear", iv_range_low,    +0.010, -0.005),
-                                     ("base", intrinsic_value,  0.000,  0.000),
-                                     ("bull", iv_range_high,   -0.010, +0.005)):
-                _slot = scenarios.get(_k) or {}
-                _slot["value"]  = round(float(_v), 2)
-                _slot["upside"] = (round((_v - price) / price * 100, 1)
-                                   if price else None)
-                _slot["basis"]  = "sensitivity"
-                _slot["wacc"]   = round((wacc + _dw) * 100, 2) if wacc is not None else None
-                _slot["tg"]     = round((tg   + _dt) * 100, 2) if tg   is not None else None
-                _slot["s1"]     = round(s1 * 100, 2) if s1 is not None else None
-                scenarios[_k] = _slot
-            _wb = (scenarios.get("base") or {}).get("weight", 60) / 100
-            _wu = (scenarios.get("bull") or {}).get("weight", 20) / 100
-            _wd = (scenarios.get("bear") or {}).get("weight", 20) / 100
-            _wt = round(_wb * intrinsic_value + _wu * iv_range_high
-                        + _wd * iv_range_low, 2)
-            scenarios["weighted"] = _wt
-            scenarios["weighted_upside"] = (
-                round((_wt - price) / price * 100, 1) if price else None)
-        elif scenarios is not None:
-            # No band means no honest downside or upside case either. The raw
-            # scenario runs are what produced bull values BELOW base on names
-            # where the grid is unavailable (banks on the book-value path,
-            # anything missing a Stage-2 rate). Showing a "bull case" that is
-            # worse than the base case is worse than showing nothing, so the
-            # strip is suppressed and the reason is stated.
-            scenarios = {
-                "unavailable": True,
-                "reason": ("VALUS could not test this valuation across a range "
-                           "of discount and growth rates, so it is not showing "
-                           "a downside or upside case for this company."),
-            }
-
-        # ── Reconcile the "Try your own assumptions" slider with the headline ──
-        # dcf_recompute_basis is captured early, straight off run_dcf_single,
-        # BEFORE FIN 415 replaces intrinsic_value and the sector/consensus
-        # overlays adjust it further.  The slider panel was therefore anchored
-        # to a number that never appears anywhere on the page -- on AAPL,
-        # $164.21 against a displayed $243.76.  Moving a slider produced a
-        # value in the wrong universe, which reads to the user as "the
-        # assumptions don't do anything".
-        #
-        # Carry the displayed value and the ratio between them, so
-        # /api/dcf/recompute can express a slider move in the same units the
-        # user is actually looking at.  `scale` is an approximation -- the
-        # overlays are not re-run per tick -- so the endpoint reports it back
-        # and the UI can say so.
-        if dcf_recompute_basis:
-            _pure = dcf_recompute_basis.get("base_iv")
-            _disp = round(intrinsic_value, 2) if intrinsic_value else None
-            dcf_recompute_basis["display_iv"] = _disp
-            dcf_recompute_basis["scale"] = (
-                round(_disp / _pure, 6)
-                if (_pure and _disp and _pure > 0) else 1.0
-            )
 
         result = {
             "ticker":       ticker,
@@ -12576,7 +8683,6 @@ def analyze():
             "dcf_available":     dcf_available,
             "dcf_warning":       dcf_warning,
             "dcf_notes":         dcf_notes,
-            "growth_source":     growth_source,
             "fcf_source":        fcf_source,
             "intrinsic_value":   round(intrinsic_value, 2) if intrinsic_value else None,
             # MOS clamped to a sane display range. Anything beyond ±200 is
@@ -12585,41 +8691,22 @@ def analyze():
             # in margin_of_safety_raw for transparency.
             "margin_of_safety":  (round(max(min(margin_of_safety, 200.0), -99.0), 1)
                                   if margin_of_safety is not None else None),
-            "margin_of_safety_raw": (round(margin_of_safety, 1)
-                                     if margin_of_safety is not None else None),
             # Low-confidence diagnostics, populated when |MoS| > 100% to
             # explain *why* the IV may not be trustworthy (share-class
             # mismatch, forward-earnings spike, stale price feed).
             "low_confidence_diagnostics": _diagnose_low_confidence(
                 info, ticker, margin_of_safety, intrinsic_value, price
             ),
-            # Whether the speculative 20-25% WACC band was applied to this
-            # name (set True only when the auto-calibration shifted WACC).
-            "wacc_speculative_applied": (
-                wacc_speculative_applied if 'wacc_speculative_applied' in dir() else False
-            ),
             "enterprise_value":  enterprise_value,
             "equity_value":      equity_value,
             "pv_terminal":       pv_terminal,
             "total_pv_fcf":      total_pv_fcf,
-            "terminal_value_pct": round(pv_terminal / enterprise_value * 100, 1)
-                                  if enterprise_value and pv_terminal else None,
             "net_debt":          net_debt if dcf_available else ((safe(info.get("totalDebt"), 0) or 0) - (safe(info.get("totalCash"), 0) or 0)) * fx_rate,
             "scenarios":         scenarios,
-            "sensitivity_grid":  sensitivity_grid,
             # The headline range. Where these are present the UI leads with
             # them and demotes intrinsic_value to the midpoint.
             "iv_range_low":      iv_range_low,
             "iv_range_high":     iv_range_high,
-            "iv_range_width_pct": iv_range_width_pct,
-            # ── FIN 415 FCFE model outputs ────────────────────────────────────
-            "fin415_used":          fin415_used,
-            "fin415_ke":            round(ke * 100, 2) if fin415_used else None,
-            "fin415_conservative":  round(conservative_target, 2) if fin415_used and conservative_target else None,
-            "fin415_bear_wacc":     round(fin415_bear_wacc_iv, 2) if fin415_used and fin415_bear_wacc_iv else None,
-            "fin415_bear_growth":   round(fin415_bear_grow_iv, 2) if fin415_used and fin415_bear_grow_iv else None,
-            "fin415_op_margins":    fin415_op_margins if fin415_op_margins else None,
-            "fin415_fcfe_rows":     fin415_fcfe_rows if fin415_fcfe_rows else None,
             "shares_outstanding": bal_data["shares"],
             "financial_currency": financial_ccy,
             "trading_currency":   trading_ccy,
@@ -12637,45 +8724,17 @@ def analyze():
             "beta":          round(wacc_data.get("beta", 1.0), 2) if wacc_data else None,
             "stage1_growth": round(s1 * 100, 2) if s1 is not None else None,
             "stage2_growth": round(s2 * 100, 2) if s2 is not None else None,
-            "terminal_growth":round(tg * 100, 2),
-            "blended_growth": ({
-                "source":              blended.get("source"),
-                "confidence":          blended.get("confidence"),
-                "fellback_to_industry": blended.get("fellback_to_industry"),
-                "components": {
-                    k: (round(v * 100, 2) if isinstance(v, float) else v)
-                    for k, v in (blended.get("components") or {}).items()
-                },
-            } if blended else None),
-            "comparables_model": ({
-                "used":               comparables_model.get("used"),
-                "reason":             comparables_model.get("reason"),
-                "peers":              comparables_model.get("peers"),
-                "peer_margins": {
-                    k: round(v * 100, 2) for k, v in
-                    (comparables_model.get("peer_margins") or {}).items()
-                },
-                "peer_avg_margin":    round(comparables_model["peer_avg_margin"] * 100, 2)
-                    if comparables_model.get("peer_avg_margin") is not None else None,
-                "current_margin":     round(comparables_model["current_margin"] * 100, 2)
-                    if comparables_model.get("current_margin") is not None else None,
-                "age_years":          round(comparables_model["age_years"], 1)
-                    if comparables_model.get("age_years") is not None else None,
-                "p_attain":           round(comparables_model["p_attain"] * 100, 1)
-                    if comparables_model.get("p_attain") is not None else None,
-                "current_base_fcf":   comparables_model.get("current_base_fcf"),
-                "peer_implied_fcf":   comparables_model.get("peer_implied_fcf"),
-                "weighted_base_fcf":  comparables_model.get("weighted_base_fcf"),
-            } if 'comparables_model' in dir() and comparables_model else None),
-            "projection_years": yrs,
-            # Inputs the /api/dcf/recompute endpoint needs to replay the DCF
-            # with user-overridden assumptions.  null when DCF isn't applicable
-            # (banking, biotech, FCF-negative).  Slider UI hides itself in that case.
-            "dcf_recompute_basis": dcf_recompute_basis,
+            "terminal_growth":round(tg * 100, 2) if tg is not None else None,
+            "projection_years": valuation.YEARS,
+            # The model's own explanation: the four assumptions with their reasons,
+            # the year-by-year forecast, the odds and the cross-checks.
+            "model":            _model_payload(engine),
+            "calculated_at":    _utc_stamp(),
+            # What /api/dcf/recompute needs to run the model again when a reader
+            # moves a slider. null when the model could not value the company.
+            "dcf_recompute_basis": model_basis,
+            "what_would_flip":  _what_would_flip(intrinsic_value, iv_range_low, iv_range_high, price),
             "base_fcf":       base_fcf,
-            # Audit trail for the base cash flow actually fed to the DCF:
-            # reported FCF -> +after-tax interest (FCFF) -> -SBC -> used.
-            "fcf_bridge":     (_fcf_bridge if "_fcf_bridge" in locals() else None),
             "historical_fcf": fcf_series[:5],
             "projected_fcf":  projected,
             "fcf_chart":      fcf_chart,
@@ -12710,56 +8769,33 @@ def analyze():
             # Multiples-based fallback valuation
             "multiples_val":    multiples_val,
             "multiples_method": multiples_method,
-            "multiples_reason": multiples_reason,
-            "multiples_mos":    multiples_mos,
             # Sector-adaptive valuation
             "valuation_method":  valuation_method,
-            "sector_val_label":  sector_val_label,
-            "analyst_adjusted":        analyst_adjusted,
-            "consensus_anchor_pre_iv": consensus_anchor_pre_iv,
             "analyst_target":          analyst_target_price,
             # ── Expectation Gap Engine ─────────────────────────────────────
             "expectation_gap":         expectation_gap,
             "implied_growth_pct":      implied_growth_pct,
-            # ── Reality Reconciliation ────────────────────────────────────
-            "reality_reconciled":      reality_reconciled,
-            "reality_pre_iv":          reality_pre_iv,
-            "reality_reason":          reality_reason,
             # ── Data-error flag (suppresses the verdict in the UI) ─────────
             # Only set when the MOS is almost certainly a DATA ERROR (share-class
             # misalignment, absurd >300% gap, or a large gap on a non-high-
             # confidence/fallback IV), NOT merely large. A high-confidence DCF
             # with a big margin of safety (e.g. FIVN) is a legitimate result and
             # is shown normally. See _mos_unreliable for the full rule.
-            "extreme_mos_flag":  _iv_collapsed or _mos_unreliable(margin_of_safety, iv_confidence, ticker),
-            # ── "Priced For" Verdict + Verdict Summary ────────────────────
+            "extreme_mos_flag":  _mos_unreliable(margin_of_safety, iv_confidence, ticker),
             "priced_for":              priced_for,
-            # ── VALUS A-F letter grade, straight from the margin of safety.
-            #    It used to be post-processed against the priced_for tier so a
-            #    green "Strategic Discount" pill could not sit next to a "D"
-            #    badge -- which resolved the contradiction by overwriting the
-            #    grade rather than by removing the override that caused it.
-            #    Both are gone; the badge and the number now agree because
-            #    they are the same calculation. ─────────────────────────────
-            "valus_grade":             compute_valus_grade(margin_of_safety),
+            "valus_grade":             _grade_for(priced_for, margin_of_safety),
             "verdict_summary":         verdict_summary,
-            "sector_growth_ceiling_pct": round(_ceiling * 100, 1) if _ceiling else None,
-            "sector_growth_ceiling_label": _ceiling_label,
             "is_mag7":                 is_mag7,
             "debt_momentum":           debt_momentum,
             # ── Cash-Rich Premium ────────────────────────────────────────
             "is_cash_rich":            is_cash_rich,
             "cash_pct_of_mcap":        cash_pct_of_mcap,
-            "cash_rich_narrative":     cash_rich_narrative,
-            "cash_rich_premium_pct":   round(_cr_prem * 100, 1) if _cr_prem else 0.0,
             # ── Methodology Explainer payload ───────────────────────────
             "methodology_steps":       methodology_steps,
             # Moat detection
             "moat_detected":    moat_detected,
             "moat_path":        moat_path,
             "moat_reasons":     moat_reasons,
-            "moat_wacc_delta":  round(moat_wacc_delta * 100, 2) if moat_wacc_delta else None,
-            "moat_mult_premium":round((moat_mult_premium - 1) * 100) if moat_detected else None,
             # DCF Confidence Score
             "dcf_confidence":            dcf_conf_level,
             "dcf_confidence_label":      dcf_conf_label,
@@ -12769,19 +8805,8 @@ def analyze():
             "catalyst_insights":         catalyst_insights,
             "has_positive_catalyst":     has_positive_catalyst,
             "has_material_risk":         has_material_risk,
-            "momentum_premium_pct":      round(momentum_premium * 100, 1) if momentum_applied else None,
-            "wacc_risk_applied":         catalyst_wacc_risk > 0,
             "catalyst_labels":           catalyst_labels,
             "risk_labels":               risk_labels,
-            "backbone_stage1_extended":  bool(backbone_stage1_years),
-            "cash_rich_wacc_applied":    cash_rich_wacc_applied,
-            # Structural Transformer fields
-            "structural_transformer":    is_structural_transformer,
-            # st_capex fields are populated for both full transformers and partial normalizations
-            "st_capex_addback_bn":       round(st_capex_addback / 1e9, 2) if st_capex_addback else None,
-            "st_capex_addback_rate_pct": round(st_capex_addback_rate * 100) if st_capex_abs > 0 else None,
-            "st_capex_to_rev_pct":       round(st_capex_to_rev * 100, 1) if st_capex_to_rev else None,
-            "st_robotaxi_s2_applied":    st_robotaxi_s2_applied if is_structural_transformer else False,
             # ── Strategic Asset layer ─────────────────────────────────────
             "is_strategic":              bool(strategic),
             "strategic_tier":            strategic["strategic_tier"]   if strategic else None,
@@ -12789,10 +8814,6 @@ def analyze():
             "strategic_reason":          strategic["strategic_reason"] if strategic else None,
             "strategic_narrative":       strategic["narrative"]        if strategic else None,
             "strategic_note":            strategic_note,
-            "strategic_wacc_delta_pp":   round(strategic_wacc_delta * 100, 2) if strategic else 0.0,
-            "strategic_floor_applied":   strategic_floor_applied,
-            "strategic_floor":           strategic_floor_payload,
-            "survival_floor":            bool(strategic and strategic.get("survival_floor")),
             "strategic_live_amplified":  bool(strategic and strategic.get("live_policy_amplifier")),
             # ── Policy news signals ──────────────────────────────────────
             "policy_tailwind":           policy_tailwind,
@@ -12800,13 +8821,8 @@ def analyze():
             "policy_headwind":           policy_headwind,
             "policy_headwind_labels":    policy_headwind_labels,
             # ── IV provenance + confidence (never-zero guarantee) ─────────
-            # Sector-specific blends (biotech, banking, etc.) set
-            # sector_val_label rather than iv_source_label; surface that as
-            # the source when it's the dominant signal.
-            "iv_source_label":           sector_val_label or iv_source_label,
+            "iv_source_label":           iv_source_label,
             "iv_confidence":             iv_confidence,
-            # ── Autonomous news interpretation ────────────────────────────
-            "growth_catalyst_lift_pp":   round(growth_catalyst_lift_pp, 2),
             "transformative_labels":     transformative_labels,
             "news_interpretation":       news_interpretation,
             # ── Hero insights & quality scorecard ────────────────────────
@@ -12827,36 +8843,16 @@ def analyze():
             "sanity_check":       _sanity_check_vs_analyst(
                 intrinsic_value, analyst_target_price, price,
             ),
-            "sector_wacc_band":   _sector_wacc_band(sector, industry),
-            "reverse_dcf_realism": _reverse_dcf_realism(
-                implied_growth_pct,
-                (_ceiling * 100) if _ceiling else None,
-                analyst_growth_pct=None,
-                sector_label=(sector or "the sector"),
-            ),
             "buffett_checklist":  _buffett_checklist(
                 info, _build_quality_metrics(info, base_fcf, rev_ttm_usd),
                 base_fcf, rev_ttm_usd,
             ),
             "earnings_quality":   _earnings_quality_signal(info, base_fcf),
             "momentum_overlay":   _momentum_overlay(hist),
-            "what_would_flip":    _what_would_flip_verdict(
-                intrinsic_value, price, margin_of_safety,
-                (priced_for or {}).get("tier") if priced_for else None,
-            ),
             # ── Per-ticker Haiku Lynch verdict (Buy/Hold/Avoid + thesis) ──
             # Generated once per ticker from the assembled snapshot above.
             # Falls back to a DCF-only verdict when Claude is unavailable.
             "lynch_verdict":             lynch_verdict,
-            # ── AI-adjusted "VALUS" IV ────────────────────────────────────
-            # Re-runs the DCF with Haiku's bounded growth/WACC nudges so the
-            # number captures news/sovereign-capital/demand-cycle signal the
-            # pure-math DCF misses.  Renders SIDE-BY-SIDE with intrinsic_value
-            # (the deterministic DCF stays the headline).  Null when no
-            # tweaks were suggested or the recomputation failed.
-            "ai_adjusted_iv":            ai_adjusted_iv,
-            "ai_adjusted_mos":           ai_adjusted_mos,
-            "ai_dcf_tweaks":             ai_dcf_tweaks_meta,
         }
 
         cleaned = clean(result)
@@ -12900,6 +8896,53 @@ def _warm_discovery_cache():
                 pass
             time.sleep(12 * 60)
     threading.Thread(target=loop, daemon=True).start()
+
+
+# ════════════════════════════════════════════════════════════════════════
+# AI agents and other programs (agent_access.py)
+# ════════════════════════════════════════════════════════════════════════
+# Answers already worked out are free. A company nobody has looked at yet costs
+# a pull from Yahoo and the SEC, so those are counted per address and day. All
+# the users of one assistant can share an address, which is why this is higher
+# than the five a guest gets on the site.
+AGENT_DAILY_TICKERS = int(os.environ.get("AGENT_DAILY_TICKERS") or 25)
+
+
+def _agent_load(ticker, only_cached=False):
+    """The /api/analyze payload for one company, or an AgentError in plain words."""
+    t = str(ticker or "").strip().upper()
+    if not _VALID_TICKER_RE.match(t):
+        raise agent_access.AgentError(400, "bad_ticker",
+                                      f"'{t[:16]}' is not a ticker symbol. Use one such as AAPL, or search by name.")
+    hit = _analyze_cache_get(_analyze_cache_key(t, {}))
+    if hit is not None:
+        return hit
+    if only_cached:
+        raise agent_access.AgentError(503, "try_again", f"{t} was not reached in time. Ask for it again on its own.")
+    ident = _client_ip(request)
+    seen = _searches_today("agent", ident)
+    if t not in seen and len(seen) >= AGENT_DAILY_TICKERS:
+        raise agent_access.AgentError(
+            429, "daily_limit",
+            f"This address has asked for {AGENT_DAILY_TICKERS} new companies today, which is the free limit. It starts "
+            f"again at midnight New York time. Companies already looked up today still work, and so does {_site_url()}/?t={t}.")
+    with _internal_call(), app.test_request_context(f"/api/analyze?ticker={t}"):
+        resp = app.make_response(analyze())
+    data = resp.get_json(silent=True)
+    if resp.status_code != 200 or not isinstance(data, dict) or data.get("error") or not data.get("ticker"):
+        gone = resp.status_code == 404
+        raise agent_access.AgentError(
+            404 if gone else 502, "unknown_ticker" if gone else "data_unavailable",
+            f"No company found for '{t}'. Search by name to find its ticker." if gone else
+            f"The data for {t} could not be read just now. Try again in a few minutes.")
+    _record_search("agent", ident, t)
+    return data
+
+
+agent_access.init(
+    app, limiter, load=_agent_load, search=_search_symbols, site=_site_url,
+    tickers=sorted(DISCOVERY_TICKERS), client_ip=lambda: "agent:" + _client_ip(request),
+    internal=lambda: _INTERNAL_CALL.get())
 
 
 if __name__ == "__main__":

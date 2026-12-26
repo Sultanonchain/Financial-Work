@@ -3,24 +3,27 @@
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
-  <meta name="description" content="VALUS, Free educational stock valuation tool. Search any ticker for a 10-year DCF model, intrinsic value estimate, and margin of safety. Educational only, not investment advice."/>
-  <title>VALUS, Educational Stock Valuation Tool · Free DCF & Intrinsic Value</title>
+  <meta name="description" content="Search any stock and see what the company looks worth: a fair value range, the four assumptions behind it, and what today's price needs. Free. For learning, not financial advice."/>
+  <title>VALUS · What is this stock worth? Free fair value estimates</title>
   <link rel="canonical" href="/"/>
+  <!-- For AI agents: what is here, and how to ask for it without this page. -->
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="VALUS for AI agents"/>
+  <link rel="service-desc" type="application/json" href="/openapi.json"/>
   <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}"/>
 
   <!-- PWA, Add to Home Screen support -->
   <link rel="manifest" href="/static/manifest.webmanifest"/>
-  <meta name="theme-color" content="#0b0e14"/>
-  <meta name="color-scheme" content="dark"/>
-  <!-- iOS Safari: standalone display + dark status bar + home-screen icon. -->
+  <meta name="theme-color" content="#ffffff"/>
+  <meta name="color-scheme" content="light"/>
+  <!-- iOS Safari: standalone display + status bar + home-screen icon. -->
   <meta name="apple-mobile-web-app-capable" content="yes"/>
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+  <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
   <meta name="apple-mobile-web-app-title" content="VALUS"/>
   <link rel="apple-touch-icon" href="/static/icon.svg"/>
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml"/>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet"/>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap" rel="stylesheet"/>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <script defer src="/_vercel/insights/script.js"></script>
   <script>
@@ -37,7 +40,7 @@
 <!-- ── VALUS ICON SET ─────────────────────────────────────────────────────
      One clean, monochrome line-icon set (Lucide-derived) that replaces the
      old colour emojis.  Every icon inherits the surrounding text colour via
-     currentColor, so it picks up the Valus accent wherever the text is teal.
+     currentColor, so it always matches the words beside it.
      Reference an icon anywhere with:  <svg class="ic"><use href="#vi-NAME"/></svg>
      The JS equivalent is the ic("name") helper in main.js. -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
@@ -59,17 +62,20 @@
     <symbol id="vi-scale" viewBox="0 0 24 24"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/></symbol>
     <symbol id="vi-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></symbol>
     <symbol id="vi-rocket" viewBox="0 0 24 24"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91 0Z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2Z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></symbol>
+    <symbol id="vi-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="vi-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.6-4.6"/></symbol>
+    <symbol id="vi-pie" viewBox="0 0 24 24"><path d="M21 12A9 9 0 1 1 11 3.05V13h9.95"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15V3.5Z"/></symbol>
+    <symbol id="vi-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1-3.8 4-5.5 7.5-5.5s6.5 1.7 7.5 5.5"/></symbol>
   </defs>
 </svg>
 
 <!-- ── HEADER ─────────────────────────────────────────────────────────── -->
 <header class="site-header">
   <div class="container site-header__inner">
+    <span class="glass-lens" aria-hidden="true"></span>
     <button class="brand" id="brandHomeBtn" type="button" aria-label="VALUS, go to home">
-      <div class="brand-mark" aria-hidden="true">V</div>
       <span class="brand-name">VALUS</span>
-      <span class="brand-divider"></span>
-      <span class="brand-tag">Educational Stock Valuation Tool</span>
+      <span class="brand-tag">Educational stock valuation tool</span>
     </button>
     <div class="header-actions">
       <!-- Watchlist, what you're WATCHING (no holdings).  Separate from
@@ -89,7 +95,7 @@
            sign-in gate via openPortfolioPage(). -->
       <div class="pf-nav" id="pfNav">
         <button class="header-btn pf-nav__btn" id="portfolioBtn" type="button" aria-label="Portfolio">
-          <span class="header-btn__icon">★</span>
+          <span class="header-btn__icon"><svg class="ic" aria-hidden="true"><use href="#vi-pie"></use></svg></span>
           <span class="header-btn__label" id="pfNavLabel">Portfolio</span>
           <span class="header-btn__count" id="portfolioCount" hidden>0</span>
           <span class="pf-nav__caret" id="pfNavCaret" aria-hidden="true" hidden>▾</span>
@@ -126,7 +132,7 @@
            shows a "Sign in" button in the same slot. -->
       <div class="auth-control" id="authControl">
         <button class="header-btn" id="signInBtn" type="button" aria-label="Sign in">
-          <span class="header-btn__icon">↪</span>
+          <span class="header-btn__icon"><svg class="ic" aria-hidden="true"><use href="#vi-user"></use></svg></span>
           <span class="header-btn__label" data-i18n="nav.signin">Sign in</span>
         </button>
         <button class="auth-avatar hidden" id="authAvatar" type="button" aria-label="Account">
@@ -138,7 +144,7 @@
           <div class="auth-menu__email" id="authMenuEmail"></div>
           <div class="auth-menu__tier hidden" id="authMenuTier"></div>
           <button class="auth-menu__btn auth-menu__btn--neutral" id="authPremiumBtn" type="button">
-            <span class="auth-menu__icon">★</span>
+            <span class="auth-menu__icon"><svg class="ic" aria-hidden="true"><use href="#vi-check"></use></svg></span>
             <span class="auth-menu__label" id="authPremiumLabel">VALUS+, Unlimited for $2/month</span>
             <span class="auth-menu__hint" id="authPremiumHint"></span>
           </button>
@@ -191,16 +197,16 @@
         <p id="pfPageTagline" data-i18n="pf.tagline">Real-time DCF tracking across your watchlist.</p>
       </div>
       <div class="pf-page__actions">
-        <button class="copy-btn" id="pfTemplatesBtn" type="button" title="Browse famous investor 13F portfolios and classic allocation strategies"><svg class="ic" aria-hidden="true"><use href="#vi-cap"></use></svg> <span data-i18n="pf.investorHub">Investor Hub</span></button>
-        <button class="copy-btn starred" id="pfPublishBtn" type="button"><svg class="ic" aria-hidden="true"><use href="#vi-trophy"></use></svg> <span data-i18n="pf.publish">Publish</span></button>
-        <button class="copy-btn" id="pfShareBtn" type="button">↗ <span data-i18n="pf.share">Share</span></button>
-        <button class="copy-btn" id="pfRefreshBtn" type="button">↻ <span data-i18n="pf.refresh">Refresh</span></button>
-        <button class="copy-btn" id="pfExportCsvBtn" type="button" title="Download this portfolio as CSV">⤓ <span data-i18n="pf.exportCsv">Export CSV</span></button>
-        <button class="copy-btn" id="pfViewLeaderboardBtn" type="button" title="See top portfolios from other users"><svg class="ic" aria-hidden="true"><use href="#vi-trophy"></use></svg> <span data-i18n="pf.leaderboard">Leaderboard</span> →</button>
+        <button class="copy-btn" id="pfTemplatesBtn" type="button" title="Browse famous investor 13F portfolios and classic allocation strategies"><span data-i18n="pf.investorHub">Investor Hub</span></button>
+        <button class="copy-btn starred" id="pfPublishBtn" type="button"><span data-i18n="pf.publish">Publish</span></button>
+        <button class="copy-btn" id="pfShareBtn" type="button"><span data-i18n="pf.share">Share</span></button>
+        <button class="copy-btn" id="pfRefreshBtn" type="button"><span data-i18n="pf.refresh">Refresh</span></button>
+        <button class="copy-btn" id="pfExportCsvBtn" type="button" title="Download this portfolio as CSV"><span data-i18n="pf.exportCsv">Export CSV</span></button>
+        <button class="copy-btn" id="pfViewLeaderboardBtn" type="button" title="See top portfolios from other users"><span data-i18n="pf.leaderboard">Leaderboard</span></button>
       </div>
     </div>
     <div class="pf-shared-banner hidden" id="pfSharedBanner">
-      ★ <strong>Shared portfolio</strong>, read-only view. Found something interesting? <a href="/" id="pfSharedHome">Build your own.</a>
+      <strong>Shared portfolio</strong>, read-only view. Found something interesting? <a href="/" id="pfSharedHome">Build your own.</a>
     </div>
     <!-- Shown when the deploy has no durable storage (no Vercel KV).  Portfolios
          live only in this browser; signing in on another device won't surface
@@ -238,25 +244,13 @@
     <!-- Sector allocation visualization -->
     <div class="card pf-allocation" id="pfAllocationCard">
       <div class="section-title">Sector allocation</div>
-      <div class="pf-allocation__body">
-        <div class="pf-allocation__pie-wrap">
-          <canvas id="pfAllocationPie" aria-label="Sector allocation pie chart"></canvas>
-          <div class="pf-allocation__pie-total" id="pfAllocationTotal"></div>
-        </div>
-        <div class="pf-allocation__legend" id="pfAllocationLegend"></div>
-      </div>
+      <div class="alloc" id="pfAllocationLegend"></div>
     </div>
 
     <!-- Peter Lynch classification allocation (#11) -->
     <div class="card pf-allocation hidden" id="pfLynchCard">
       <div class="section-title">{% if lynch_enabled %}Lynch classification{% else %}Valuation verdict{% endif %}</div>
-      <div class="pf-allocation__body">
-        <div class="pf-allocation__pie-wrap">
-          <canvas id="pfLynchPie" aria-label="Peter Lynch classification pie chart"></canvas>
-          <div class="pf-allocation__pie-total" id="pfLynchTotal"></div>
-        </div>
-        <div class="pf-allocation__legend" id="pfLynchLegend"></div>
-      </div>
+      <div class="alloc" id="pfLynchLegend"></div>
     </div>
 
     <!-- Sortable holdings table -->
@@ -270,7 +264,7 @@
         </div>
       </div>
       <div class="portfolio-empty" id="portfolioEmpty">
-        <div class="portfolio-empty__icon">★</div>
+        <div class="portfolio-empty__icon"><svg class="ic" aria-hidden="true"><use href="#vi-pie"></use></svg></div>
         <div class="portfolio-empty__title" data-i18n="pf.emptyTitle">No stocks in your portfolio yet</div>
         <div class="portfolio-empty__sub" data-i18n="pf.emptySub">Search any ticker and tap "Add to Portfolio" to start tracking it.</div>
         <button class="copy-btn" id="pfStartBtn" type="button" style="margin-top: 16px;" data-i18n="pf.startAdding">Start adding stocks</button>
@@ -294,13 +288,13 @@
            <span id="watchlistCountInline">0</span> tracked.</p>
       </div>
       <div class="pf-page__actions">
-        <button class="copy-btn" id="wlExportCsvBtn" type="button" title="Download this watchlist as CSV">⤓ <span data-i18n="pf.exportCsv">Export CSV</span></button>
+        <button class="copy-btn" id="wlExportCsvBtn" type="button" title="Download this watchlist as CSV"><span data-i18n="pf.exportCsv">Export CSV</span></button>
       </div>
     </div>
 
     <div class="card">
       <div class="portfolio-empty" id="watchlistEmpty">
-        <div class="portfolio-empty__icon">≡</div>
+        <div class="portfolio-empty__icon"><svg class="ic" aria-hidden="true"><use href="#vi-search"></use></svg></div>
         <div class="portfolio-empty__title" data-i18n="wl.emptyTitle">No stocks in your watchlist yet</div>
         <div class="portfolio-empty__sub" data-i18n="wl.emptySub">Search any ticker and tap "Add to Watchlist" to start tracking it.</div>
       </div>
@@ -316,7 +310,6 @@
          shown once via JS when valus.onboarded.v1 isn't in localStorage.
          Dismissing sets the flag so it never returns. -->
     <aside class="onboarding-callout hidden" id="onboardingCallout" role="note" aria-labelledby="onboardingCalloutTitle">
-      <span class="onboarding-callout__icon" aria-hidden="true">✦</span>
       <div class="onboarding-callout__body">
         <h3 class="onboarding-callout__title" id="onboardingCalloutTitle" data-i18n="onb.title">First time here? Read this in 20 seconds.</h3>
         <p class="onboarding-callout__text" data-i18n-html="onb.text">
@@ -327,37 +320,25 @@
           discount, the better the <strong>A-F grade</strong>.
         </p>
       </div>
-      <button class="onboarding-callout__close" id="onboardingCalloutClose" type="button" aria-label="Dismiss" data-i18n="onb.gotit">Got it ✓</button>
+      <button class="onboarding-callout__close" id="onboardingCalloutClose" type="button" aria-label="Dismiss" data-i18n="onb.gotit">Got it</button>
     </aside>
 
-    <h1 class="hero__title" data-i18n-html="hero.title">
-      Search any stock.<br/>
-      Understand its valuation instantly.
-    </h1>
+    <div class="hero__grid">
+    <div class="hero__lead">
+    <h1 class="hero__title" data-i18n-html="hero.title">What is this stock actually&nbsp;worth?</h1>
     <p class="hero__subtitle" data-i18n="hero.subtitle">
-      Free 10-year DCF model, intrinsic value estimate, margin of safety, and a
-      transparent breakdown of every assumption, institutional-grade rigor for
-      learners and curious investors.
+      Type a ticker. VALUS estimates a fair value range from the company's cash
+      flow, sets it against today's price, and shows every assumption behind it.
     </p>
-
-    <!-- Homepage Top Picks (replaces the former Discover heatmap).
-         Hidden until the /api/top_picks fetch returns enough A/B-grade
-         names; populated by loadHomepageTopPicks() on page boot. -->
-    <section class="home-toppicks hidden" id="homeTopPicks" aria-labelledby="homeTopPicksTitle">
-      <div class="home-toppicks__head">
-        <h2 class="home-toppicks__title" id="homeTopPicksTitle" data-i18n="home.topPicks">Top Picks</h2>
-        <span class="home-toppicks__sub" data-i18n="home.topPicksSub">VALUS thinks these are the most undervalued right now</span>
-      </div>
-      <div class="home-toppicks__row" id="homeTopPicksRow"></div>
-    </section>
 
     <div class="search-shell">
       <form class="search-bar" id="searchForm" autocomplete="off" role="search">
+        <span class="search-bar__icon" aria-hidden="true"><svg class="ic"><use href="#vi-search"></use></svg></span>
         <input
           id="tickerInput"
           class="search-input"
           type="text"
-          placeholder="Ticker or company (e.g. AAPL, Microsoft, Berkshire)"
+          placeholder="Ticker or company, like AAPL"
           data-i18n-ph="search.ph"
           aria-label="Search ticker or company"
           autocomplete="off"
@@ -387,11 +368,35 @@
       <!-- Compare two tickers, opens a side-by-side modal -->
       <div class="hero-compare">
         <button type="button" class="advanced-toggle hero-compare__btn" id="compareToggle">
-          <span>⇄</span> Compare two tickers side-by-side
+          <span data-i18n="home.compare">Compare two or three stocks</span>
         </button>
       </div>
 
     </div>
+    </div>
+
+    <!-- A worked example, so the first screen shows what an answer looks like.
+         The company is invented and says so; the chart is drawn by glass.js. -->
+    <figure class="specimen">
+      <figcaption class="specimen__head">
+        <span class="specimen__name" data-i18n="spec.name">Example company</span>
+        <span class="specimen__tag" data-i18n="spec.tag">How to read a result</span>
+      </figcaption>
+      <div class="lens" id="specimenLens" data-worth="Fair value range" data-today="Today"></div>
+      <p class="specimen__read" data-i18n-html="spec.read"><strong>The glass is what the business looks worth. The line is the price.</strong> Here the price has fallen below our whole estimated range.</p>
+    </figure>
+    </div>
+
+    <!-- Homepage Top Picks (replaces the former Discover heatmap).
+         Hidden until the /api/top_picks fetch returns enough A/B-grade
+         names; populated by loadHomepageTopPicks() on page boot. -->
+    <section class="home-toppicks hidden" id="homeTopPicks" aria-labelledby="homeTopPicksTitle">
+      <div class="home-toppicks__head">
+        <h2 class="home-toppicks__title" id="homeTopPicksTitle" data-i18n="home.topPicks">Top Picks</h2>
+        <span class="home-toppicks__sub" data-i18n="home.topPicksSub">VALUS thinks these are the most undervalued right now</span>
+      </div>
+      <div class="home-toppicks__row" id="homeTopPicksRow"></div>
+    </section>
   </div>
 </section>
 
@@ -454,7 +459,7 @@
       <button class="modal__close" data-modal-close aria-label="Close">✕</button>
     </div>
     <div class="modal__body">
-      <p class="signin-detail" data-i18n="compare.detail">Pick 2 or 3 stocks. We'll run VALUS on each and show the deltas across price, fair value, market cap, analyst target, quality, moat, and momentum. Best in each row is highlighted.</p>
+      <p class="signin-detail" data-i18n="compare.detail">Pick 2 or 3 stocks to see their fair value ranges and key figures together. The best in each row is underlined.</p>
       <div class="cmp-form">
         <input class="lb-input" id="cmpInputA" type="text" placeholder="Ticker 1, e.g. AAPL" data-i18n-ph="compare.phA" maxlength="12" autocomplete="off" spellcheck="false"/>
         <span class="cmp-vs">vs</span>
@@ -486,12 +491,12 @@
     <div class="modal__body">
       <p class="plus-intro" data-i18n-html="plus.intro">Unlock the institutional toolkit for <strong>$2 / month</strong>.</p>
       <ul class="plus-perks">
-        <li><span class="plus-perks__icon">∞</span><div data-i18n-html="plus.perk1"><strong>Unlimited searches.</strong> No daily cap on any ticker.</div></li>
-        <li><span class="plus-perks__icon">⌖</span><div data-i18n-html="plus.perk2"><strong>Scenario analysis</strong>, bear / base / bull weighted fair value.</div></li>
-        <li><span class="plus-perks__icon">▣</span><div data-i18n-html="plus.perk3"><strong>Insider trading</strong>, Form 4 filings for every ticker.</div></li>
-        <li><span class="plus-perks__icon">↗</span><div data-i18n-html="plus.perk4"><strong>5-year valuation history</strong>, model IV vs market price replay.</div></li>
-        <li><span class="plus-perks__icon"><svg class="ic" aria-hidden="true"><use href="#vi-trophy"></use></svg></span><div data-i18n-html="plus.perk5"><strong>Publish to leaderboard</strong>, flex your undervalued picks.</div></li>
-        <li><span class="plus-perks__icon"><svg class="ic" aria-hidden="true"><use href="#vi-zap"></use></svg></span><div data-i18n-html="plus.perk6"><strong>Priority data refresh</strong>, fresher caches on every analyze.</div></li>
+        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk1"><strong>Unlimited searches.</strong> No daily cap on any ticker.</div></li>
+        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk2"><strong>Scenario analysis</strong>, bear / base / bull weighted fair value.</div></li>
+        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk3"><strong>Insider trading</strong>, Form 4 filings for every ticker.</div></li>
+        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk4"><strong>5-year valuation history</strong>, model IV vs market price replay.</div></li>
+        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk5"><strong>Publish to leaderboard</strong>, flex your undervalued picks.</div></li>
+        <li><span class="plus-perks__icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><div data-i18n-html="plus.perk6"><strong>Priority data refresh</strong>, fresher caches on every analyze.</div></li>
       </ul>
       <div class="plus-cta-row">
         <button class="copy-btn" data-modal-close type="button" data-i18n="common.maybeLater">Maybe later</button>
@@ -574,11 +579,11 @@
       <div class="settings-row">
         <div class="settings-row__label" data-i18n="set.accent">Accent color</div>
         <div class="settings-swatches" id="settingsAccent">
-          <button class="settings-swatch" data-accent="mint"   style="--sw: #5eead4" aria-label="Mint"></button>
-          <button class="settings-swatch" data-accent="blue"   style="--sw: #60a5fa" aria-label="Blue"></button>
-          <button class="settings-swatch" data-accent="purple" style="--sw: #a78bfa" aria-label="Purple"></button>
-          <button class="settings-swatch" data-accent="amber"  style="--sw: #fbbf24" aria-label="Amber"></button>
-          <button class="settings-swatch" data-accent="rose"   style="--sw: #fb7185" aria-label="Rose"></button>
+          <button class="settings-swatch" data-accent="mint" style="--sw: #17191c" aria-label="Black"></button>
+          <button class="settings-swatch" data-accent="blue" style="--sw: #1f4fb5" aria-label="Blue"></button>
+          <button class="settings-swatch" data-accent="purple" style="--sw: #6a3ba8" aria-label="Purple"></button>
+          <button class="settings-swatch" data-accent="amber" style="--sw: #855300" aria-label="Amber"></button>
+          <button class="settings-swatch" data-accent="rose" style="--sw: #ad1f4d" aria-label="Rose"></button>
         </div>
       </div>
 
@@ -666,7 +671,7 @@
 
       <div class="settings-actions">
         <a class="copy-btn" href="/privacy"><svg class="ic" aria-hidden="true"><use href="#vi-shield"></use></svg> <span data-i18n="menu.privacy">Privacy Policy</span></a>
-        <button class="copy-btn" id="settingsResetBtn" type="button">↺ <span data-i18n="set.reset">Reset to defaults</span></button>
+        <button class="copy-btn" id="settingsResetBtn" type="button"><span data-i18n="set.reset">Reset to defaults</span></button>
         <button class="copy-btn copy-btn--primary" data-modal-close type="button" data-i18n="set.done">Done</button>
       </div>
     </div>
@@ -735,18 +740,18 @@
 
       <!-- How VALUS arrived at this verdict -->
       <div class="tg-how">
-        <div class="tg-how__title">How VALUS arrived at this rating</div>
+        <div class="tg-how__title">How VALUS decides</div>
         <ol class="tg-how__steps">
-          <li>VALUS computes an intrinsic value (DCF + reality reconciliation + Sultan Split + cash premium).</li>
-          <li>It compares that fair value to the current market price → <em>margin of safety</em>.</li>
-          <li>The implied growth rate (reverse-DCF) sanity-checks against the sector growth ceiling.</li>
-          <li>The verdict tier is assigned based on the margin of safety, with a sector-ceiling override for speculative growth.</li>
+          <li>It forecasts the company's cash and works out what that is worth today.</li>
+          <li>It does the same with all four assumptions a little worse, and a little better. That gives the range.</li>
+          <li>It compares the range with today's price. A price inside the range is always Fairly Valued.</li>
         </ol>
+        <p class="tg-how__more"><a href="/methodology#verdict">Every rule, in full</a></p>
       </div>
 
       <!-- Expandable: see all 6 tiers (must match the .tg-row count below) -->
       <button class="tg-expand" id="tgExpandBtn" type="button" aria-expanded="false">
-        <span>See all 6 verdict tiers</span>
+        <span>See all six verdicts</span>
         <span class="tg-expand__chev">▾</span>
       </button>
       <div class="tg-list hidden" id="tgFullList">
@@ -754,48 +759,48 @@
           <span class="tg-dot"></span>
           <div class="tg-body">
             <span class="tg-label">Deeply Undervalued</span>
-            <span class="tg-mos">MOS +40% or more</span>
-            <span class="tg-desc">Significantly undervalued, strong signal if VALUS's growth assumptions hold.</span>
+            <span class="tg-mos">Estimate 40% or more above the price</span>
+            <span class="tg-desc">The price is well below the whole range. Check what VALUS may be missing.</span>
           </div>
         </div>
         <div class="tg-row tier-positive" data-tier="discount">
           <span class="tg-dot"></span>
           <div class="tg-body">
             <span class="tg-label">Undervalued</span>
-            <span class="tg-mos">MOS +15% to +40%</span>
-            <span class="tg-desc">Trading below fundamental value. Modest opportunity zone.</span>
+            <span class="tg-mos">Price below the range</span>
+            <span class="tg-desc">It looks worth more than it costs.</span>
           </div>
         </div>
         <div class="tg-row tier-info" data-tier="fair_value">
           <span class="tg-dot"></span>
           <div class="tg-body">
             <span class="tg-label">Fairly Valued</span>
-            <span class="tg-mos">MOS −10% to +15%</span>
-            <span class="tg-desc">Market and VALUS aligned. No clear edge, hold or wait for a better entry.</span>
+            <span class="tg-mos">Price inside the range</span>
+            <span class="tg-desc">The price and the estimate agree, as far as anyone can tell.</span>
           </div>
         </div>
         <div class="tg-row tier-warning" data-tier="growth">
           <span class="tg-dot"></span>
           <div class="tg-body">
             <span class="tg-label">Modestly Overvalued</span>
-            <span class="tg-mos">MOS −10% to −25%</span>
-            <span class="tg-desc">Market paying a growth premium, acceptable if execution delivers above-base growth.</span>
+            <span class="tg-mos">Estimate up to 25% below the price</span>
+            <span class="tg-desc">The price is a little above the range. It needs somewhat better results than VALUS expects.</span>
           </div>
         </div>
         <div class="tg-row tier-warning" data-tier="excellence">
           <span class="tg-dot"></span>
           <div class="tg-body">
             <span class="tg-label">Overvalued</span>
-            <span class="tg-mos">MOS −25% to −50%</span>
-            <span class="tg-desc">Market expects flawless execution. Limited margin of error if any leg slips.</span>
+            <span class="tg-mos">Estimate 25% to 50% below the price</span>
+            <span class="tg-desc">The price needs much better results than VALUS expects.</span>
           </div>
         </div>
         <div class="tg-row tier-negative" data-tier="miracle">
           <span class="tg-dot"></span>
           <div class="tg-body">
-            <span class="tg-label">Speculative</span>
-            <span class="tg-mos">MOS &lt; −50% or implied growth &gt; sector ceiling × 1.2</span>
-            <span class="tg-desc">Market pricing in outcomes fewer than 1% of public companies achieve. Speculative.</span>
+            <span class="tg-label">Deeply Overvalued</span>
+            <span class="tg-mos">Estimate more than 50% below the price</span>
+            <span class="tg-desc">The price needs results very few companies ever reach.</span>
           </div>
         </div>
       </div>
@@ -817,76 +822,22 @@
           <span class="pi-value numeric" id="etfPrice">N/A</span>
         </div>
         <div class="etf-stats">
-          <div class="etf-stat"><span class="etf-stat__label" data-i18n="etf.52wHigh">52W High</span><span class="etf-stat__value numeric" id="etfHigh">N/A</span></div>
-          <div class="etf-stat"><span class="etf-stat__label" data-i18n="etf.52wLow">52W Low</span><span class="etf-stat__value numeric" id="etfLow">N/A</span></div>
-          <div class="etf-stat"><span class="etf-stat__label" data-i18n="etf.ytd">YTD Return</span><span class="etf-stat__value numeric" id="etfYtd">N/A</span></div>
-          <div class="etf-stat"><span class="etf-stat__label" data-i18n="etf.expense">Expense Ratio</span><span class="etf-stat__value numeric" id="etfExpense">N/A</span></div>
+          <div class="etf-stat"><span class="etf-stat__label" data-i18n="etf.52wHigh">52-week high</span><span class="etf-stat__value numeric" id="etfHigh">N/A</span></div>
+          <div class="etf-stat"><span class="etf-stat__label" data-i18n="etf.52wLow">52-week low</span><span class="etf-stat__value numeric" id="etfLow">N/A</span></div>
+          <div class="etf-stat"><span class="etf-stat__label" data-i18n="etf.ytd">This year</span><span class="etf-stat__value numeric" id="etfYtd">N/A</span></div>
+          <div class="etf-stat"><span class="etf-stat__label" data-i18n="etf.expense">Expense ratio</span><span class="etf-stat__value numeric" id="etfExpense">N/A</span></div>
         </div>
       </div>
       <div class="chart-wrap"><canvas id="etfChart"></canvas></div>
       <div class="etf-message" id="etfMessage"></div>
 
       <div class="etf-cta-row">
-        <button class="copy-btn" id="etfAddPortfolio" type="button">★ <span data-i18n="common.addPortfolio">Add to Portfolio</span></button>
+        <button class="copy-btn" id="etfAddPortfolio" type="button"><span data-i18n="common.addPortfolio">Add to Portfolio</span></button>
         <button class="copy-btn" id="etfBack" type="button">← <span data-i18n="nav.backSearch">Back to search</span></button>
       </div>
     </section>
   </div>
 </main>
-
-<!-- ── LOW-CONFIDENCE EXPLAINER MODAL ─────────────────────────────────── -->
-<div class="modal hidden" id="lowConfModal" role="dialog" aria-modal="true">
-  <div class="modal__backdrop" data-modal-close></div>
-  <div class="modal__panel">
-    <div class="modal__head">
-      <h2 class="modal__title">Why "Low Confidence"?</h2>
-      <button class="modal__close" data-modal-close aria-label="Close">✕</button>
-    </div>
-    <div class="modal__body">
-      <p class="tg-intro">
-        VALUS flags a margin of safety as <strong>low confidence</strong> when its
-        absolute value exceeds <strong>±100%</strong>.  When the gap between fair
-        value and price is that extreme, the DCF inputs are usually mispriced.
-      </p>
-      <div class="tg-list">
-        <div class="tg-row tier-warning">
-          <span class="tg-dot"></span>
-          <div class="tg-body">
-            <span class="tg-label">Share-class mismatch</span>
-            <span class="tg-desc">Berkshire Hathaway B-shares (BRK-B) trade at ~1/1500th of A-shares.  yfinance occasionally returns A-share fundamentals against B-share price, producing a 19,000%+ MOS that's purely a unit error.</span>
-          </div>
-        </div>
-        <div class="tg-row tier-warning">
-          <span class="tg-dot"></span>
-          <div class="tg-body">
-            <span class="tg-label">Forward-earnings spike</span>
-            <span class="tg-desc">When TTM FCF is depressed but next-year estimates are sharply higher, the DCF can use the inflated forward number as base, multiplying by a decade of growth and producing an unrealistic IV.</span>
-          </div>
-        </div>
-        <div class="tg-row tier-warning">
-          <span class="tg-dot"></span>
-          <div class="tg-body">
-            <span class="tg-label">Leverage non-monotonicity</span>
-            <span class="tg-desc">In highly-levered industrials (CCL, F, BA, AAL), higher growth requires more capex and debt, the equity value can actually <em>fall</em> as growth rises.  The reverse-DCF binary search converges in unexpected places.</span>
-          </div>
-        </div>
-        <div class="tg-row tier-warning">
-          <span class="tg-dot"></span>
-          <div class="tg-body">
-            <span class="tg-label">Stale or split-adjusted prices</span>
-            <span class="tg-desc">When yfinance hasn't propagated a recent stock split or merger, the price and fundamentals temporarily disagree.</span>
-          </div>
-        </div>
-      </div>
-      <p class="tg-intro" style="margin-top: 16px;">
-        <strong>What to do:</strong> open the methodology breakdown and check whether
-        Reality Reconciliation, Cash-Rich Premium, or the Sultan Split are the
-        ones doing the heavy lifting.  Cross-check against analyst targets and
-        recent filings before relying on the IV.
-      </p>
-    </div>
-  </div>
-</div>
 
 <!-- ── SUBMIT TO LEADERBOARD MODAL ───────────────────────────────────── -->
 <div class="modal hidden" id="submitLbModal" role="dialog" aria-modal="true">
@@ -926,7 +877,7 @@
         <h1 data-i18n="lb.title">Leaderboard</h1>
         <p data-i18n="lb.subtitle">See who's spotted the best value picks. Sorted by margin of safety.</p>
       </div>
-      <button class="copy-btn" id="lbRefreshBtn" type="button">↻ <span data-i18n="pf.refresh">Refresh</span></button>
+      <button class="copy-btn" id="lbRefreshBtn" type="button"><span data-i18n="pf.refresh">Refresh</span></button>
     </div>
 
     <div class="card disc-filters">
@@ -958,8 +909,6 @@
 <main class="btc-hero hidden" id="btcHero">
   <div class="container">
     <section class="btc-card">
-      <div class="btc-card__bg" aria-hidden="true"></div>
-
       <div class="btc-card__top">
         <div class="btc-mark" aria-hidden="true">₿</div>
         <h1 class="btc-headline">HODL</h1>
@@ -977,19 +926,19 @@
         </div>
         <div class="btc-stats">
           <div class="btc-stat">
-            <span class="btc-stat__label" data-i18n="btc.mcap">Market Cap</span>
+            <span class="btc-stat__label" data-i18n="btc.mcap">Market cap</span>
             <span class="btc-stat__value numeric" id="btcMcap">N/A</span>
           </div>
           <div class="btc-stat">
-            <span class="btc-stat__label">52W High</span>
+            <span class="btc-stat__label">52-week high</span>
             <span class="btc-stat__value numeric" id="btcHigh">N/A</span>
           </div>
           <div class="btc-stat">
-            <span class="btc-stat__label">52W Low</span>
+            <span class="btc-stat__label">52-week low</span>
             <span class="btc-stat__value numeric" id="btcLow">N/A</span>
           </div>
           <div class="btc-stat">
-            <span class="btc-stat__label">Hard Cap</span>
+            <span class="btc-stat__label">Hard cap</span>
             <span class="btc-stat__value numeric">21,000,000</span>
           </div>
         </div>
@@ -1004,16 +953,16 @@
       </blockquote>
 
       <div class="btc-traits">
-        <span class="btc-trait"><svg class="ic" aria-hidden="true"><use href="#vi-link"></use></svg> 21M HARD CAP</span>
-        <span class="btc-trait"><svg class="ic" aria-hidden="true"><use href="#vi-zap"></use></svg> SOUND MONEY</span>
-        <span class="btc-trait"><svg class="ic" aria-hidden="true"><use href="#vi-globe"></use></svg> DECENTRALIZED</span>
-        <span class="btc-trait"><svg class="ic" aria-hidden="true"><use href="#vi-shield"></use></svg> SEIZURE-RESISTANT</span>
-        <span class="btc-trait">∞ DEFLATIONARY</span>
-        <span class="btc-trait">◈ DIGITAL GOLD</span>
+        <span class="btc-trait"><svg class="ic" aria-hidden="true"><use href="#vi-link"></use></svg> 21M hard cap</span>
+        <span class="btc-trait"><svg class="ic" aria-hidden="true"><use href="#vi-zap"></use></svg> Sound money</span>
+        <span class="btc-trait"><svg class="ic" aria-hidden="true"><use href="#vi-globe"></use></svg> Decentralized</span>
+        <span class="btc-trait"><svg class="ic" aria-hidden="true"><use href="#vi-shield"></use></svg> Seizure-resistant</span>
+        <span class="btc-trait">Deflationary</span>
+        <span class="btc-trait">Digital gold</span>
       </div>
 
       <div class="btc-cta-row">
-        <button class="copy-btn" id="btcAddPortfolio" type="button">★ <span data-i18n="common.addPortfolio">Add to Portfolio</span></button>
+        <button class="copy-btn" id="btcAddPortfolio" type="button"><span data-i18n="common.addPortfolio">Add to Portfolio</span></button>
         <button class="copy-btn" id="btcBack" type="button">← <span data-i18n="nav.backStocks">Back to stocks</span></button>
       </div>
     </section>
@@ -1021,484 +970,199 @@
 </main>
 
 <!-- ── RESULTS ────────────────────────────────────────────────────────────
-     Three zones:
-       1. Verdict card, six fields, painted as soon as the valuation resolves.
-       2. Panels: catalyst, news, red flags, company facts. Each renders on its
-          own and none of them blocks zone 1.
-       3. Tabbed detail: Valuation / Analysis (/ Lynch when enabled).
+     The verdict, painted as soon as the valuation resolves, then three tabs:
+     Valuation, Company and News (and Lynch when enabled).
      ──────────────────────────────────────────────────────────────────────── -->
 <main class="results hidden" id="results">
   <div class="container">
 
-    <!-- Persistent disclaimer on every results view (not just the navbar pill). -->
-    <div class="results-disclaimer" role="note">
-      <span class="results-disclaimer__icon"><svg class="ic" aria-hidden="true"><use href="#vi-alert"></use></svg></span>
-      <span><strong>Educational analysis, not financial advice.</strong>
-      VALUS is a research tool, not an investment adviser. Figures are model
-      estimates from public data and may be wrong. Do your own research and
-      consult a licensed professional before investing.
-      <a href="/terms">Terms</a></span>
-    </div>
-
     <!-- ── ZONE 1 ─ VERDICT CARD ──────────────────────────────────────────
          Exactly six fields: verdict, range, price, confidence, method, and
-         the one-line read. Company name and ticker are chrome. Every slot
+         the one-line read, with the price lens beside them. Company name
+         and ticker are chrome. Every slot
          renders in place, so a missing value never reflows the card. -->
     <section class="verdict-card tier-info" id="heroVerdict" data-tier-class="tier-info">
       <div class="verdict-card__id">
         <h2 class="verdict-card__name" id="vName">N/A</h2>
         <span class="ticker-chip" id="vTicker">N/A</span>
-      </div>
-
-      <div class="verdict-card__grid">
         <div class="vfield vfield--verdict-badge">
-          <span class="vfield__label">Verdict</span>
+          <span class="sr-only">Verdict</span>
           <button class="tier-badge tier-badge--btn" id="vTierBadge" type="button" aria-label="See what this verdict means">
             <span class="tier-badge__dot"></span>
             <span id="vTierLabel">N/A</span>
             <span class="tier-badge__info" aria-hidden="true">ⓘ</span>
           </button>
         </div>
+      </div>
 
-        <div class="vfield">
-          <span class="vfield__label">What it looks worth</span>
-          <span class="vfield__value" id="vIvBandHeadline">N/A</span>
+      <div class="verdict-card__body" id="vBody">
+        <div class="verdict-card__read">
+          <div class="vfield vfield--worth">
+            <span class="vfield__label">What it looks worth</span>
+            <span class="vfield__value" id="vIvBandHeadline">N/A</span>
+          </div>
+
+          <div class="vfield vfield--line">
+            <span class="sr-only">In one line</span>
+            <p class="vfield__prose" id="vVerdict">N/A</p>
+          </div>
+
+          <div class="verdict-card__facts">
+            <div class="vfield">
+              <span class="vfield__label" data-i18n="res.currentPrice">Current price</span>
+              <span class="vfield__value numeric" id="vPrice">N/A</span>
+            </div>
+
+            <div class="vfield">
+              <span class="vfield__label" data-i18n="insight.confidence">Confidence in this estimate</span>
+              <span class="vfield__value" id="vConfidence">N/A</span>
+            </div>
+
+            <div class="vfield vfield--method">
+              <span class="vfield__label">How it was valued</span>
+              <span class="vfield__value vfield__value--text" id="vMethod">N/A</span>
+            </div>
+          </div>
         </div>
 
-        <div class="vfield">
-          <span class="vfield__label" data-i18n="res.currentPrice">Current price</span>
-          <span class="vfield__value numeric" id="vPrice">N/A</span>
-        </div>
-
-        <div class="vfield">
-          <span class="vfield__label" data-i18n="insight.confidence">Confidence in this estimate</span>
-          <span class="vfield__value" id="vConfidence">N/A</span>
-        </div>
-
-        <div class="vfield vfield--method">
-          <span class="vfield__label">How it was valued</span>
-          <span class="vfield__value vfield__value--text" id="vMethod">N/A</span>
-        </div>
-
-        <div class="vfield vfield--line">
-          <span class="vfield__label">In one line</span>
-          <p class="vfield__prose" id="vVerdict">N/A</p>
+        <!-- The price lens: the past year's price with today's range laid over
+             it.  Hidden (is-plain) when there is no price history. -->
+        <div class="verdict-card__lens">
+          <div class="lens" id="vLens"></div>
+          <p class="lens__note" id="vLensNote"></p>
         </div>
       </div>
     </section>
 
-    <!-- Actions sit below the card so zone 1 stays six fields. -->
-    <div class="results-actions">
-      <button class="copy-btn" id="addPortfolioBtn" type="button" aria-label="Add to portfolio">
-        <span id="addPortfolioTxt">★ Add to Portfolio</span>
-      </button>
-      <button class="copy-btn" id="addWatchlistBtn" type="button" aria-label="Add to watchlist">
-        <span id="addWatchlistTxt">Add to Watchlist</span>
-      </button>
-      <button class="copy-btn" id="copyBtn" type="button">
-        <span id="copyBtnTxt">Copy summary</span>
-      </button>
-    </div>
+    <!-- On every results view, right under the verdict it qualifies. -->
+    <p class="results-disclaimer" role="note"><strong>Educational analysis, not financial advice.</strong>
+      These are estimates from public data and can be wrong. <a href="/terms">Terms</a></p>
 
-    <!-- ── ZONE 2 ─ PANELS ────────────────────────────────────────────────
-         Fixed order: catalyst, news, red flags, company. Each panel owns its
-         loading and unavailable state via data-state, and reserves its own
-         body height so resolving one never moves the others. -->
-    <section class="panels" id="zonePanels">
-
-      <section class="panel" id="panelCatalyst" data-state="loading">
-        <div class="panel__head">
-          <h3 class="panel__title">Catalysts</h3>
-          <span class="panel__status" data-panel-status></span>
-        </div>
-        <div class="panel__body">
-          <div class="panel__skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
-          <p class="panel__msg" data-panel-msg></p>
-          <div class="panel__content">
-            <div class="strategic-banner hidden" id="vStrategicBanner">
-              <div class="strategic-banner__head">
-                <span class="strategic-banner__icon" aria-hidden="true"><svg class="ic" aria-hidden="true"><use href="#vi-shield"></use></svg></span>
-                <span class="strategic-banner__label" id="vStrategicLabel">Strategic Asset</span>
-                <span class="strategic-banner__live hidden" id="vStrategicLive" title="Live policy tailwind detected in recent news">● Live policy tailwind</span>
-              </div>
-              <div class="strategic-banner__reason" id="vStrategicReason">N/A</div>
-              <div class="strategic-banner__chips" id="vStrategicChips"></div>
-            </div>
-            <div class="catalyst-list" id="catalystList"></div>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel" id="panelNews" data-state="loading">
-        <div class="panel__head">
-          <h3 class="panel__title">News</h3>
-          <span class="panel__status" data-panel-status></span>
-        </div>
-        <div class="panel__body">
-          <div class="panel__skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
-          <p class="panel__msg" data-panel-msg></p>
-          <div class="panel__content">
-            <div class="news-block hidden" id="vNewsBlock">
-              <button class="news-chip" id="vNewsChip" type="button" aria-expanded="false">
-                <span class="news-chip__icon" aria-hidden="true"><svg class="ic" aria-hidden="true"><use href="#vi-news"></use></svg></span>
-                <span class="news-chip__count" id="vNewsCount">N/A</span>
-                <span class="news-chip__hint">click to expand</span>
-                <span class="news-chip__caret" aria-hidden="true">▾</span>
-              </button>
-              <div class="news-list hidden" id="vNewsList"></div>
-            </div>
-            <div class="news-summary-body" id="newsSummaryBody"></div>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel" id="panelRedflags" data-state="loading">
-        <div class="panel__head">
-          <h3 class="panel__title">Red flags</h3>
-          <span class="panel__status" data-panel-status></span>
-        </div>
-        <div class="panel__body">
-          <div class="panel__skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
-          <p class="panel__msg" data-panel-msg></p>
-          <div class="panel__content">
-            <div class="risk-summary" id="riskSummary"></div>
-            <div class="risk-chips" id="riskChips"></div>
-            <ul class="risk-bullets" id="riskBullets"></ul>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel" id="panelCompany" data-state="loading">
-        <div class="panel__head">
-          <h3 class="panel__title">Company &amp; key figures</h3>
-          <span class="panel__status" data-panel-status></span>
-        </div>
-        <div class="panel__body">
-          <div class="panel__skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
-          <p class="panel__msg" data-panel-msg></p>
-          <div class="panel__content">
-            <dl class="facts" id="companyFacts"></dl>
-            <div class="facts__subhead" id="keyFiguresHead" hidden>Key figures</div>
-            <dl class="facts" id="keyFigures"></dl>
-            <p class="facts__summary" id="companySummary"></p>
-          </div>
-        </div>
-      </section>
-
-    </section>
-
-    <!-- ── ZONE 3 ─ TABBED DETAIL ─────────────────────────────────────────
-         Three tabs partition what used to be one endless scroll: Valuation
-         (the DCF machinery), Lynch, and Analysis.  Zone 2's four panels stay
-         above this strip; only the bodies below it swap.  The collapse drawer
-         that used to live here was already dead (`display:none` trigger), and
-         it took the financial-statements lazy-load down with it -- that now
-         hangs off the Analysis tab's first open. -->
-    <div class="tabs ticker-tabs" id="tickerTabs" role="tablist" aria-label="Detailed analysis">
-      <button class="tab-btn active" type="button" role="tab" id="tickerTab-dcf"
-              data-ticker-tab="dcf" aria-selected="true" aria-controls="tickerTabPanels">Valuation</button>
-{% if lynch_enabled %}      <button class="tab-btn" type="button" role="tab" id="tickerTab-lynch"
-              data-ticker-tab="lynch" aria-selected="false" aria-controls="tickerTabPanels">Lynch</button>
-{% endif %}      <button class="tab-btn" type="button" role="tab" id="tickerTab-analysis"
-              data-ticker-tab="analysis" aria-selected="false" aria-controls="tickerTabPanels">Analysis</button>
+    <!-- ── DETAIL ─────────────────────────────────────────────────────────
+         Valuation (the model, open for the reader to change), Company (who
+         they are and how they are doing) and News.  Each part appears once. -->
+    <div class="results-bar">
+      <div class="tabs ticker-tabs" id="tickerTabs" role="tablist" aria-label="Detailed analysis">
+        <button class="tab-btn active" type="button" role="tab" id="tickerTab-dcf"
+                data-ticker-tab="dcf" aria-selected="true" aria-controls="tickerTabPanels" data-i18n="tab.valuation">Valuation</button>
+{% if lynch_enabled %}        <button class="tab-btn" type="button" role="tab" id="tickerTab-lynch"
+                data-ticker-tab="lynch" aria-selected="false" aria-controls="tickerTabPanels">Lynch</button>
+{% endif %}        <button class="tab-btn" type="button" role="tab" id="tickerTab-analysis"
+                data-ticker-tab="analysis" aria-selected="false" aria-controls="tickerTabPanels" data-i18n="tab.company">Company</button>
+        <button class="tab-btn" type="button" role="tab" id="tickerTab-news"
+                data-ticker-tab="news" aria-selected="false" aria-controls="tickerTabPanels" data-i18n="tab.news">News</button>
+      </div>
+      <div class="results-actions">
+        <button class="copy-btn" id="addPortfolioBtn" type="button" aria-label="Add to portfolio">
+          <span id="addPortfolioTxt">Add to Portfolio</span>
+        </button>
+        <button class="copy-btn" id="addWatchlistBtn" type="button" aria-label="Add to watchlist">
+          <span id="addWatchlistTxt">Add to Watchlist</span>
+        </button>
+        <button class="copy-btn" id="copyBtn" type="button">
+          <span id="copyBtnTxt">Copy summary</span>
+        </button>
+      </div>
     </div>
 
     <div class="tabpanels" id="tickerTabPanels" role="tabpanel" aria-labelledby="tickerTab-dcf">
       <div class="tabpanels__inner">
         <div class="tabpanels__content">
 
-          <!-- Valuation detail: the numbers that used to crowd the hero -->
-          <div class="card" data-tab="dcf">
-            <div class="section-title">Valuation detail</div>
-            <div class="price-iv">
-              <div class="pi-block">
-                <span class="pi-label" data-i18n="res.fairValue">Fair value</span>
-                <span class="pi-value iv numeric" id="vIV">N/A</span>
-              </div>
-              <div class="mos-bar">
-                <span class="mos-label" data-i18n="res.mos">Margin of safety</span>
-                <div class="mos-track">
-                  <span class="mos-fill" id="vMosFill" style="width: 0%"></span>
-                </div>
-                <span class="mos-pct" id="vMosPct">N/A</span>
-              </div>
-            </div>
-
-            <!-- How the single number relates to the range in the hero. It is
-                 not the midpoint, so it does not claim to be. -->
-            <p class="pi-note" id="vIvRelation"></p>
-
-            <div class="iv-band hidden" id="vIvBand">
-              <div class="iv-band__bar">
-                <div class="iv-band__span" id="vIvBandSpan"></div>
-                <div class="iv-band__mid" id="vIvBandMid"></div>
-                <div class="iv-band__price" id="vIvBandPrice"></div>
-                <div class="iv-band__pricelabel" id="vIvBandPriceLabel" hidden></div>
-              </div>
-              <div class="iv-band__ends">
-                <span id="vIvBandLow">N/A</span>
-                <span id="vIvBandHigh">N/A</span>
-              </div>
-              <div class="iv-band__foot" id="vIvBandFoot"></div>
-            </div>
-
-            <div class="iv-floor-breakdown hidden" id="vIvFloorBreakdown"></div>
-            <div class="iv-floor-breakdown ai-iv-breakdown hidden" id="vAiIvBreakdown"></div>
-
-            <div class="iv-scenario hidden" id="vIvScenario">
-              <span class="iv-scenario__icon" aria-hidden="true">↳</span>
-              <span class="iv-scenario__text" id="vIvScenarioText">N/A</span>
-            </div>
-
-            <div class="hero-insights" id="vInsights">
-              <div class="hero-insight" id="viImpliedWrap" hidden>
-                <span class="hero-insight__label" data-i18n="insight.implied">Implied growth</span>
-                <span class="hero-insight__value" id="viImplied">N/A</span>
-                <span class="hero-insight__hint" id="viImpliedHint"></span>
-              </div>
-              <div class="hero-insight hero-insight--range" id="viRangeWrap" hidden>
-                <span class="hero-insight__label" data-i18n="insight.range">52-week range</span>
-                <div class="hr-bar">
-                  <div class="hr-bar__track">
-                    <div class="hr-bar__marker" id="viRangeMarker"></div>
-                  </div>
-                  <div class="hr-bar__ends">
-                    <span id="viRangeLow">N/A</span>
-                    <span id="viRangeHigh">N/A</span>
-                  </div>
-                  <div class="hr-bar__out" id="viRangeOut" hidden></div>
-                </div>
-              </div>
-            </div>
-
-            <div class="reasons" id="vReasons"></div>
-          </div>
-
-          <!-- Assumption editor: auto-calibrated by default, editable here -->
-          <div class="card assume-card" data-tab="dcf">
-            <div class="section-title-row">
-              <div class="section-title">Assumptions used</div>
-              <span class="assume-card__hint" id="assumeHint">Auto-calibrated. Change one and re-run.</span>
-            </div>
-            <div class="assume-grid">
-              <div class="assume-field">
-                <span class="assume-field__head">
-                  <label for="drwS1">Stage 1 growth (%)</label>
-                  <span class="tip-icon" id="tipDrwS1" hidden>ⓘ</span>
-                </span>
-                <input id="drwS1" type="number" placeholder="auto" step="0.1" inputmode="decimal"/>
-              </div>
-              <div class="assume-field">
-                <span class="assume-field__head">
-                  <label for="drwS2">Stage 2 growth (%)</label>
-                  <span class="tip-icon" id="tipDrwS2" hidden>ⓘ</span>
-                </span>
-                <input id="drwS2" type="number" placeholder="auto" step="0.1" inputmode="decimal"/>
-              </div>
-              <div class="assume-field">
-                <span class="assume-field__head">
-                  <label for="drwTg">Terminal growth (%)</label>
-                  <span class="tip-icon" id="tipDrwTg" hidden>ⓘ</span>
-                </span>
-                <input id="drwTg" type="number" placeholder="auto" step="0.1" inputmode="decimal"/>
-              </div>
-              <div class="assume-field">
-                <span class="assume-field__head">
-                  <label for="drwYrs">Projection years</label>
-                  <span class="tip-icon" id="tipDrwYrs" hidden>ⓘ</span>
-                </span>
-                <input id="drwYrs" type="number" placeholder="10" min="3" max="20" inputmode="numeric"/>
-              </div>
-            </div>
-            <div class="assume-actions">
-              <button class="copy-btn copy-btn--primary" id="drwApply" type="button">Re-run with these</button>
-              <button class="copy-btn copy-btn--small" id="drwReset" type="button">↺ Back to auto</button>
-            </div>
-          </div>
-
-          <!-- Custom DCF sliders -->
-          <div class="card custom-dcf" data-tab="dcf">
-            <div class="section-title-row">
-              <div class="section-title">Try your own assumptions</div>
-              <button class="copy-btn copy-btn--small" id="cdResetBtn" type="button">↺ Reset</button>
-            </div>
-            <div class="cd-hint">
-              Sliders start on VALUS's own assumptions and the same fair value, move them to see how the number reacts.
-            </div>
-
-            <div class="cd-result">
-              <div class="cd-result__col">
-                <span class="cd-result__label">VALUS fair value</span>
-                <span class="cd-result__value numeric" id="cdValusIV">N/A</span>
-              </div>
-              <div class="cd-arrow">→</div>
-              <div class="cd-result__col cd-result__col--your">
-                <span class="cd-result__label">Your fair value</span>
-                <span class="cd-result__value numeric" id="cdYourIV">N/A</span>
-                <span class="cd-result__delta numeric" id="cdYourDelta">N/A</span>
-              </div>
-            </div>
-
-            <div class="cd-sliders">
-              <div class="cd-slider-row">
-                <div class="cd-slider-head">
-                  <span class="cd-slider-labelwrap">
-                    <span class="cd-slider-label">Stage 1 growth</span>
-                    <span class="tip-icon" id="tipCdS1" hidden>ⓘ</span>
-                  </span>
-                  <span class="cd-slider-value numeric" id="cdS1Val">N/A</span>
-                </div>
-                <input type="range" class="dcf-slider cd-slider" id="cdS1" aria-label="Stage 1 growth rate, percent" min="0" max="60" step="0.5"/>
-              </div>
-              <div class="cd-slider-row">
-                <div class="cd-slider-head">
-                  <span class="cd-slider-labelwrap">
-                    <span class="cd-slider-label">Stage 2 growth</span>
-                    <span class="tip-icon" id="tipCdS2" hidden>ⓘ</span>
-                  </span>
-                  <span class="cd-slider-value numeric" id="cdS2Val">N/A</span>
-                </div>
-                <input type="range" class="dcf-slider cd-slider" id="cdS2" aria-label="Stage 2 growth rate, percent" min="0" max="40" step="0.5"/>
-              </div>
-              <div class="cd-slider-row">
-                <div class="cd-slider-head">
-                  <span class="cd-slider-labelwrap">
-                    <span class="cd-slider-label">Discount rate</span>
-                    <span class="tip-icon" id="tipCdWacc" hidden>ⓘ</span>
-                  </span>
-                  <span class="cd-slider-value numeric" id="cdWaccVal">N/A</span>
-                </div>
-                <input type="range" class="dcf-slider cd-slider" id="cdWacc" aria-label="Discount rate, percent" min="3" max="25" step="0.1"/>
-              </div>
-              <div class="cd-slider-row">
-                <div class="cd-slider-head">
-                  <span class="cd-slider-labelwrap">
-                    <span class="cd-slider-label">Terminal growth</span>
-                    <span class="tip-icon" id="tipCdTg" hidden>ⓘ</span>
-                  </span>
-                  <span class="cd-slider-value numeric" id="cdTgVal">N/A</span>
-                </div>
-                <input type="range" class="dcf-slider cd-slider" id="cdTg" aria-label="Terminal growth rate, percent" min="0.5" max="6" step="0.1"/>
-              </div>
-            </div>
-          </div>
-
-          <!-- Scenario analysis -->
-          <section class="card scenarios" data-tab="dcf">
-            <div class="scenarios__head">
-              <span class="scenarios__title">Scenario analysis</span>
-              <span class="scenarios__weight-note" id="scWeightNote">N/A</span>
-            </div>
-            <div class="scenarios__grid" id="scGrid"></div>
+          <!-- Shown in place of the sheet when the model has nothing to work with -->
+          <section class="sheet-none hidden" id="sheetNone" data-tab="dcf">
+            <h3 class="sheet__title">Not valued</h3>
+            <p id="sheetNoneText"></p>
           </section>
 
-          <!-- Sanity check, what-flips, reverse-DCF -->
-          <section class="verdict-grid hidden" id="verdictGrid" data-tab="analysis">
-            <div class="card vg-card" id="sanityCard" hidden>
-              <div class="vg-head">
-                <span class="vg-icon" aria-hidden="true"><svg class="ic" aria-hidden="true"><use href="#vi-scale"></use></svg></span>
-                <span class="vg-title" data-i18n="vg.sanity">Sanity check vs Wall Street</span>
-                <span class="vg-pill" id="sanityTier">N/A</span>
+          <!-- The sheet: four assumptions and the value they give (static/js/model.js) -->
+          <section class="sheet hidden" id="sheet" data-tab="dcf">
+            <div class="sheet__body">
+              <div class="sheet__head">
+                <h3 class="sheet__title" data-i18n="sheet.title">What you have to believe</h3>
+                <p class="sheet__lead" data-i18n="sheet.lead">Four numbers decide what this company is worth. Change any of them.</p>
               </div>
-              <div class="vg-row">
-                <div class="vg-stat">
-                  <span class="vg-stat__label">VALUS fair value</span>
-                  <span class="vg-stat__value numeric" id="sanityValusIv">N/A</span>
-                </div>
-                <div class="vg-stat">
-                  <span class="vg-stat__label">Analyst consensus</span>
-                  <span class="vg-stat__value numeric" id="sanityAnalyst">N/A</span>
-                </div>
-                <div class="vg-stat">
-                  <span class="vg-stat__label">Gap</span>
-                  <span class="vg-stat__value numeric" id="sanityGap">N/A</span>
-                </div>
+              <div class="sheet__starts" role="group" aria-label="Start from">
+                <button type="button" data-start="low" data-i18n="case.low">Cautious</button>
+                <button type="button" data-start="base">VALUS</button>
+                <button type="button" data-start="high" data-i18n="case.high">Hopeful</button>
               </div>
-              <p class="vg-narrative" id="sanityNarrative">N/A</p>
+              <div class="sheet__levers" id="shLevers"></div>
+              <div class="sheet__side">
+              <div class="sheet__result">
+                <span class="sheet__label" id="shLabel">VALUS says it is worth</span>
+                <output class="sheet__value" id="shValue">N/A</output>
+                <span class="sheet__verdict" id="shVerdict"></span>
+                <span class="sheet__gap" id="shGap"></span>
+                <div class="gauge" id="shGauge" aria-hidden="true"><i class="gauge__glass"></i><i class="gauge__price"></i></div>
+                <dl class="gauge__key">
+                  <div><dt data-i18n="sheet.range">Range</dt><dd id="shRange"></dd></div>
+                  <div class="is-price"><dt data-i18n="sheet.price">Price today</dt><dd id="shPrice"></dd></div>
+                </dl>
+              </div>
+              <div class="sheet__needs" id="shNeeds">
+                <p id="shNeedsText"></p>
+                <button type="button" class="btn-line" data-start="price" id="shNeedsBtn"></button>
+              </div>
+              </div>
             </div>
-
-            <div class="card vg-card" id="flipCard" hidden>
-              <div class="vg-head">
-                <span class="vg-icon" aria-hidden="true"><svg class="ic" aria-hidden="true"><use href="#vi-target"></use></svg></span>
-                <span class="vg-title" data-i18n="vg.flip">What would change this verdict</span>
-              </div>
-              <div class="flip-list" id="flipList"></div>
+            <div class="table-wrap">
+              <table class="dt cases" id="casesTable"></table>
             </div>
-
-            <div class="card vg-card" id="reverseDcfCard" hidden>
-              <div class="vg-head">
-                <span class="vg-icon" aria-hidden="true">↩</span>
-                <span class="vg-title">Reverse-DCF, what is the market pricing in?</span>
-                <span class="vg-pill" id="reverseDcfTier">N/A</span>
-              </div>
-              <div class="vg-row">
-                <div class="vg-stat">
-                  <span class="vg-stat__label">Market-implied growth</span>
-                  <span class="vg-stat__value numeric" id="rdcfImplied">N/A</span>
-                </div>
-                <div class="vg-stat">
-                  <span class="vg-stat__label">Sector ceiling</span>
-                  <span class="vg-stat__value numeric" id="rdcfCeiling">N/A</span>
-                </div>
-              </div>
-              <p class="vg-narrative" id="rdcfNarrative">N/A</p>
-            </div>
+            <p class="sheet__note" id="casesNote"></p>
           </section>
 
-          <!-- Mini stats -->
-          <section class="mini-stats" data-tab="analysis">
-            <div class="mini-stat">
-              <span class="mini-stat__label">Market Cap</span>
-              <span class="mini-stat__value numeric" id="mMcap">N/A</span>
+          <!-- How the number is reached: follows the sliders above -->
+          <section class="card" id="sumsCard" data-tab="dcf">
+            <div class="section-title" data-i18n="sums.title">How it adds up</div>
+            <div class="sums">
+              <div class="sums__chart">
+                <div class="bars" id="sumsChart" role="img" aria-label="Forecast for each of the next ten years. The table below has every figure."></div>
+                <div class="bars__key" id="sumsKey"></div>
+              </div>
+              <dl class="ledger" id="sumsList"></dl>
             </div>
-            <div class="mini-stat">
-              <span class="mini-stat__label">P/E (TTM)</span>
-              <span class="mini-stat__value numeric" id="mPE">N/A</span>
-            </div>
-            <div class="mini-stat">
-              <span class="mini-stat__label">Dividend Yield</span>
-              <span class="mini-stat__value numeric" id="mDiv">N/A</span>
-            </div>
-            <div class="mini-stat">
-              <span class="mini-stat__label">Analyst Target</span>
-              <span class="mini-stat__value numeric" id="mTarget">N/A</span>
-            </div>
+            <details class="years">
+              <summary data-i18n="sums.years">See every year</summary>
+              <div class="table-wrap"><table class="dt" id="yearsTable"></table></div>
+            </details>
+          </section>
+
+          <section class="card" id="checksCard" data-tab="dcf">
+            <div class="section-title" id="checksTitle" data-i18n="checks.title">How well it holds up</div>
+            <dl class="checks" id="checksList"></dl>
           </section>
 
           <!-- Valuation history -->
           <section class="card valuation-history hidden" id="valuationHistoryCard" data-tab="dcf">
             <div class="vh-head">
               <div class="vh-title-block">
-                <div class="vh-title">Valuation History <span class="vh-title__qual">point-in-time replay</span></div>
-                <div class="vh-sub" id="vhSub">Each point re-runs the DCF using only the figures filed by that date</div>
+                <div class="vh-title" data-i18n="vh.title">What it would have said before</div>
+                <div class="vh-sub" id="vhSub">The same model, run on the accounts filed by each date</div>
               </div>
               <div class="vh-stats" id="vhStats"></div>
             </div>
             <div class="vh-caveat hidden" id="vhCaveat">
-              <span class="vh-caveat__icon" aria-hidden="true"><svg class="ic" aria-hidden="true"><use href="#vi-alert"></use></svg></span>
               <span class="vh-caveat__text" id="vhCaveatText"></span>
             </div>
             <div class="vh-chart-wrap">
               <canvas id="valuationHistoryChart" aria-label="Valuation history chart"></canvas>
             </div>
             <div class="vh-legend">
-              <span class="vh-legend__item"><span class="vh-dot vh-dot--iv"></span><strong>Intrinsic value as of each date</strong></span>
+              <span class="vh-legend__item"><span class="vh-dot vh-dot--iv"></span><strong>Estimate at that date</strong></span>
               <span class="vh-legend__item"><span class="vh-dot vh-dot--price"></span>Market price</span>
-              <span class="vh-legend__hint">When price dips below the mint line, the company looked undervalued at the time.</span>
             </div>
-            <!-- The last point of this line and the fair value in the verdict
-                 above are two different questions, and readers were left to
-                 reconcile a $105 replay against a $217 headline on their own. -->
-            <p class="vh-note">This line will not agree with the fair value above, and is not
-              meant to. It grows cash flow at the rate observable on each date and knows nothing
-              that was filed later; today's headline uses VALUS's current blended growth and
-              discount-rate assumptions. The replay shows how the valuation would have read at
-              the time, not what the company is worth now.</p>
-
+            <p class="vh-note">Past points use yearly accounts only and have no analyst forecasts in them,
+              so the newest one can differ from today's estimate. Interest rates are held at today's level.</p>
             <div class="vh-empty hidden" id="vhEmpty">
-              Historical valuation requires SEC EDGAR data, available for US-listed filers with sufficient history.
+              This needs accounts filed with the SEC, and there are not enough for this company.
             </div>
           </section>
+
+          <div class="card" id="notesCard" data-tab="dcf">
+            <div class="section-title" data-i18n="notes.title">Worth knowing</div>
+            <div class="notes-list" id="notesList"></div>
+          </div>
 
 {% if lynch_enabled %}
           <!-- Lynch Lens -->
@@ -1530,6 +1194,45 @@
           </section>
 
 {% endif %}
+          <!-- Company -->
+          <section class="panels" data-tab="analysis">
+          <section class="panel" id="panelCompany" data-state="loading">
+            <div class="panel__head">
+              <h3 class="panel__title">Company &amp; key figures</h3>
+              <span class="panel__status" data-panel-status></span>
+            </div>
+            <div class="panel__body">
+              <div class="panel__skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
+              <p class="panel__msg" data-panel-msg></p>
+              <div class="panel__content">
+                <dl class="facts" id="companyFacts"></dl>
+                <div class="facts__subhead" id="keyFiguresHead" hidden>Key figures</div>
+                <dl class="facts" id="keyFigures"></dl>
+                <p class="facts__summary" id="companySummary"></p>
+              </div>
+            </div>
+          </section>
+          </section>
+
+          <!-- Price chart -->
+          <div class="card" id="priceChartCard" data-tab="analysis">
+            <div class="price-chart-head">
+              <div>
+                <div class="section-title" style="margin-bottom:4px;">Price history</div>
+                <div class="price-chart-stats" id="priceChartStats"></div>
+              </div>
+              <div class="price-range-tabs" id="priceRangeTabs" role="tablist">
+                <button type="button" data-range="3M">3M</button>
+                <button type="button" data-range="6M">6M</button>
+                <button type="button" data-range="YTD">YTD</button>
+                <button type="button" data-range="1Y" class="is-active">1Y</button>
+                <button type="button" data-range="2Y">2Y</button>
+                <button type="button" data-range="5Y">5Y</button>
+              </div>
+            </div>
+            <div class="chart-wrap"><canvas id="priceChart"></canvas></div>
+          </div>
+
           <!-- Quality, moat, checklist, momentum, earnings quality, insider, congress -->
           <section class="insights-grid hidden" id="insightsGrid" data-tab="analysis">
             <div class="card insights-card" id="qualityCard" hidden>
@@ -1611,149 +1314,6 @@
             </div>
           </section>
 
-          <!-- Comparables-based profitability model (early-stage names) -->
-          <div class="card cmp-card hidden" id="comparablesCard" data-tab="dcf">
-            <div class="section-title-row">
-              <div class="section-title">Comparables-based fair value</div>
-              <span class="cmp-card__pill" id="cmpProb">N/A</span>
-            </div>
-            <div class="cmp-card__sub" id="cmpReason">N/A</div>
-
-            <div class="cmp-grid">
-              <div class="cmp-stat">
-                <span class="cmp-stat__label">Company age</span>
-                <span class="cmp-stat__value numeric" id="cmpAge">N/A</span>
-              </div>
-              <div class="cmp-stat">
-                <span class="cmp-stat__label">Current op. margin</span>
-                <span class="cmp-stat__value numeric" id="cmpCurMargin">N/A</span>
-              </div>
-              <div class="cmp-stat">
-                <span class="cmp-stat__label">Peer avg op. margin</span>
-                <span class="cmp-stat__value numeric" id="cmpPeerAvg">N/A</span>
-              </div>
-              <div class="cmp-stat">
-                <span class="cmp-stat__label">P(attainment)</span>
-                <span class="cmp-stat__value numeric" id="cmpPAttain">N/A</span>
-              </div>
-            </div>
-
-            <div class="cmp-section-label">Peers</div>
-            <div class="cmp-peers" id="cmpPeers"></div>
-
-            <div class="cmp-section-label">Probability-weighted base FCF</div>
-            <div class="cmp-fcf-row">
-              <div class="cmp-fcf">
-                <span class="cmp-fcf__label">Today</span>
-                <span class="cmp-fcf__value numeric" id="cmpFcfNow">N/A</span>
-              </div>
-              <div class="cmp-fcf__arrow">→</div>
-              <div class="cmp-fcf">
-                <span class="cmp-fcf__label">Peer-implied</span>
-                <span class="cmp-fcf__value numeric" id="cmpFcfPeer">N/A</span>
-              </div>
-              <div class="cmp-fcf__arrow">⇒</div>
-              <div class="cmp-fcf cmp-fcf--weighted">
-                <span class="cmp-fcf__label">Weighted (used in DCF)</span>
-                <span class="cmp-fcf__value numeric" id="cmpFcfWeighted">N/A</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- DCF projection chart + interactive year scrubber -->
-          <div class="card" id="dcfChartCard" data-tab="dcf">
-            <div class="section-title-row">
-              <div class="section-title">10-year cash-flow projection</div>
-              <div class="dcf-scenario-toggle" role="tablist" id="dcfScenarioToggle">
-                <button class="dcf-sc-btn" data-dcf-sc="bear" type="button">▾ Bear</button>
-                <button class="dcf-sc-btn active" data-dcf-sc="base" type="button">◆ Base</button>
-                <button class="dcf-sc-btn" data-dcf-sc="bull" type="button">▴ Bull</button>
-              </div>
-            </div>
-
-            <div class="dcf-year-card" id="dcfYearCard">
-              <div class="dcf-year-card__head">
-                <span class="dcf-year-card__label">Year <span id="dyYearN">1</span></span>
-                <span class="dcf-year-card__growth" id="dyGrowth">, growth</span>
-              </div>
-              <div class="dcf-year-card__values">
-                <div>
-                  <span class="dcf-year-card__small-label">Projected FCF</span>
-                  <span class="dcf-year-card__big numeric" id="dyFcf">N/A</span>
-                </div>
-                <div>
-                  <span class="dcf-year-card__small-label">Discounted (PV)</span>
-                  <span class="dcf-year-card__big numeric" id="dyPv">N/A</span>
-                </div>
-              </div>
-              <div class="dcf-year-card__discount">
-                <span id="dyDiscNote">N/A</span>
-              </div>
-            </div>
-
-            <div class="dcf-slider-wrap">
-              <input type="range" min="1" max="10" value="1" step="1"
-                     class="dcf-slider" id="dcfSlider" aria-label="Select projection year"/>
-              <div class="dcf-slider-ticks" id="dcfSliderTicks"></div>
-            </div>
-
-            <div class="chart-wrap chart-wrap--small">
-              <canvas id="dcfChart"></canvas>
-            </div>
-
-            <div class="dcf-chart-footer" id="dcfChartFooter"></div>
-          </div>
-
-          <!-- DCF assumptions (the model's actual values, for reference) -->
-          <div class="card" data-tab="dcf">
-            <div class="section-title">DCF assumptions used by VALUS</div>
-            <div class="assumptions-grid" id="assumptionsGrid"></div>
-          </div>
-
-          <!-- Notes / flags -->
-          <div class="card" id="notesCard" data-tab="dcf">
-            <div class="section-title">Model notes</div>
-            <div class="notes-list" id="notesList"></div>
-          </div>
-
-          <!-- Price chart -->
-          <div class="card" id="priceChartCard" data-tab="analysis">
-            <div class="price-chart-head">
-              <div>
-                <div class="section-title" style="margin-bottom:4px;">Price history</div>
-                <div class="price-chart-stats" id="priceChartStats"></div>
-              </div>
-              <div class="price-range-tabs" id="priceRangeTabs" role="tablist">
-                <button type="button" data-range="3M">3M</button>
-                <button type="button" data-range="6M">6M</button>
-                <button type="button" data-range="YTD">YTD</button>
-                <button type="button" data-range="1Y" class="is-active">1Y</button>
-                <button type="button" data-range="2Y">2Y</button>
-                <button type="button" data-range="5Y">5Y</button>
-              </div>
-            </div>
-            <div class="chart-wrap"><canvas id="priceChart"></canvas></div>
-          </div>
-
-          <!-- Projection table -->
-          <div class="card" data-tab="dcf">
-            <div class="section-title">FCF projection table</div>
-            <div class="table-wrap">
-              <table class="dt">
-                <thead>
-                  <tr>
-                    <th>Year</th>
-                    <th>FCF</th>
-                    <th>Growth</th>
-                    <th>PV (discounted)</th>
-                  </tr>
-                </thead>
-                <tbody id="projBody"></tbody>
-                <tfoot id="projFoot"></tfoot>
-              </table>
-            </div>
-          </div>
-
           <!-- Financials -->
           <div class="card" data-tab="analysis">
             <div class="section-title">Financial statements</div>
@@ -1767,6 +1327,71 @@
             </div>
           </div>
 
+          <!-- News: each panel loads on its own, so one failing leaves the others -->
+          <section class="panels" id="zonePanels" data-tab="news">
+          <section class="panel" id="panelCatalyst" data-state="loading">
+            <div class="panel__head">
+              <h3 class="panel__title">Catalysts</h3>
+              <span class="panel__status" data-panel-status></span>
+            </div>
+            <div class="panel__body">
+              <div class="panel__skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
+              <p class="panel__msg" data-panel-msg></p>
+              <div class="panel__content">
+                <div class="strategic-banner hidden" id="vStrategicBanner">
+                  <div class="strategic-banner__head">
+                    <span class="strategic-banner__icon" aria-hidden="true"><svg class="ic" aria-hidden="true"><use href="#vi-shield"></use></svg></span>
+                    <span class="strategic-banner__label" id="vStrategicLabel">Strategic Asset</span>
+                    <span class="strategic-banner__live hidden" id="vStrategicLive" title="Live policy tailwind detected in recent news">● Live policy tailwind</span>
+                  </div>
+                  <div class="strategic-banner__reason" id="vStrategicReason">N/A</div>
+                  <div class="strategic-banner__chips" id="vStrategicChips"></div>
+                </div>
+                <div class="catalyst-list" id="catalystList"></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel" id="panelNews" data-state="loading">
+            <div class="panel__head">
+              <h3 class="panel__title">News</h3>
+              <span class="panel__status" data-panel-status></span>
+            </div>
+            <div class="panel__body">
+              <div class="panel__skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
+              <p class="panel__msg" data-panel-msg></p>
+              <div class="panel__content">
+                <div class="news-block hidden" id="vNewsBlock">
+                  <button class="news-chip" id="vNewsChip" type="button" aria-expanded="false">
+                    <span class="news-chip__icon" aria-hidden="true"><svg class="ic" aria-hidden="true"><use href="#vi-news"></use></svg></span>
+                    <span class="news-chip__count" id="vNewsCount">N/A</span>
+                    <span class="news-chip__hint">click to expand</span>
+                    <span class="news-chip__caret" aria-hidden="true">▾</span>
+                  </button>
+                  <div class="news-list hidden" id="vNewsList"></div>
+                </div>
+                <div class="news-summary-body" id="newsSummaryBody"></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel" id="panelRedflags" data-state="loading">
+            <div class="panel__head">
+              <h3 class="panel__title">Red flags</h3>
+              <span class="panel__status" data-panel-status></span>
+            </div>
+            <div class="panel__body">
+              <div class="panel__skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
+              <p class="panel__msg" data-panel-msg></p>
+              <div class="panel__content">
+                <div class="risk-summary" id="riskSummary"></div>
+                <div class="risk-chips" id="riskChips"></div>
+                <ul class="risk-bullets" id="riskBullets"></ul>
+              </div>
+            </div>
+          </section>
+          </section>
+
         </div>
       </div>
     </div>
@@ -1776,12 +1401,22 @@
 
 <!-- ── FOOTER ─────────────────────────────────────────────────────────── -->
 <footer class="site-footer">
-  <div class="container">
-    <span>VALUS · <span data-i18n="footer.desc">Educational research tool · Data via Yahoo Finance · Not investment advice</span> · <a href="/how-it-works" style="color: inherit; text-decoration: underline; opacity: 0.8;" data-i18n="footer.howItWorks">How it works</a> · <a href="/methodology" style="color: inherit; text-decoration: underline; opacity: 0.8;" data-i18n="footer.methodology">Methodology</a> · <a href="/terms" style="color: inherit; text-decoration: underline; opacity: 0.8;" data-i18n="footer.terms">Terms</a> · <a href="/privacy" style="color: inherit; text-decoration: underline; opacity: 0.8;" data-i18n="footer.privacy">Privacy</a> · <a href="mailto:contact@valusfinancial.com" style="color: inherit; text-decoration: underline; opacity: 0.8;" data-i18n="footer.contact">Contact</a></span>
+  <div class="container site-footer__inner">
+    <span>VALUS · <span data-i18n="footer.desc">Educational research tool · Data via Yahoo Finance · Not investment advice</span></span>
+    <nav class="site-footer__links" aria-label="Footer">
+      <a href="/how-it-works" data-i18n="footer.howItWorks">How it works</a>
+      <a href="/methodology" data-i18n="footer.methodology">Methodology</a>
+      <a href="/docs" data-i18n="footer.ai">Use with AI</a>
+      <a href="/terms" data-i18n="footer.terms">Terms</a>
+      <a href="/privacy" data-i18n="footer.privacy">Privacy</a>
+      <a href="mailto:contact@valusfinancial.com" data-i18n="footer.contact">Contact</a>
+    </nav>
   </div>
 </footer>
 
 <script>window.VALUS_LYNCH_ENABLED = {{ 'true' if lynch_enabled else 'false' }};</script>
+<script src="/static/js/glass.js?v={{ asset_v }}"></script>
+<script src="/static/js/model.js?v={{ asset_v }}"></script>
 <script src="/static/js/main.js?v={{ asset_v }}"></script>
 </body>
 </html>

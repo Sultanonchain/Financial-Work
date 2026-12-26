@@ -25,11 +25,11 @@
   };
 
   var ACCENT_PALETTE = {
-    mint:   { accent: "#5eead4", soft: "rgba(94,234,212,0.12)",  glow: "rgba(94,234,212,0.25)",  strong: "rgba(94,234,212,0.55)" },
-    blue:   { accent: "#60a5fa", soft: "rgba(96,165,250,0.12)",  glow: "rgba(96,165,250,0.25)",  strong: "rgba(96,165,250,0.55)" },
-    purple: { accent: "#a78bfa", soft: "rgba(167,139,250,0.12)", glow: "rgba(167,139,250,0.25)", strong: "rgba(167,139,250,0.55)" },
-    amber:  { accent: "#fbbf24", soft: "rgba(251,191,36,0.12)",  glow: "rgba(251,191,36,0.25)",  strong: "rgba(251,191,36,0.55)" },
-    rose:   { accent: "#fb7185", soft: "rgba(251,113,133,0.12)", glow: "rgba(251,113,133,0.25)", strong: "rgba(251,113,133,0.55)" },
+    mint:   { accent: "#17191c", soft: "rgba(23,25,28,0.07)",  glow: "rgba(23,25,28,0.14)",  strong: "rgba(23,25,28,0.55)" },   // ink, the default
+    blue:   { accent: "#1f4fb5", soft: "rgba(31,79,181,0.08)", glow: "rgba(31,79,181,0.22)", strong: "rgba(31,79,181,0.55)" },
+    purple: { accent: "#6a3ba8", soft: "rgba(106,59,168,0.08)", glow: "rgba(106,59,168,0.22)", strong: "rgba(106,59,168,0.55)" },
+    amber:  { accent: "#855300", soft: "rgba(133,83,0,0.09)",  glow: "rgba(133,83,0,0.24)",  strong: "rgba(133,83,0,0.55)" },
+    rose:   { accent: "#ad1f4d", soft: "rgba(173,31,77,0.08)", glow: "rgba(173,31,77,0.22)", strong: "rgba(173,31,77,0.55)" },
   };
 
   function read() {

@@ -40,12 +40,12 @@ const fmtPct = (n, d = 1) => {
 
 const fmtBig = (n) => {
   if (n == null || isNaN(n)) return NA;
-  const abs = Math.abs(n);
-  if (abs >= 1e12) return `$${fmt(n / 1e12, 2)}T`;
-  if (abs >= 1e9)  return `$${fmt(n / 1e9, 2)}B`;
-  if (abs >= 1e6)  return `$${fmt(n / 1e6, 1)}M`;
-  if (abs >= 1e3)  return `$${fmt(n / 1e3, 0)}K`;
-  return `$${fmt(n, 2)}`;
+  const abs = Math.abs(n), sign = n < 0 ? "-" : "";   // -$20.00B, not $-20.00B
+  if (abs >= 1e12) return `${sign}$${fmt(abs / 1e12, 2)}T`;
+  if (abs >= 1e9)  return `${sign}$${fmt(abs / 1e9, 2)}B`;
+  if (abs >= 1e6)  return `${sign}$${fmt(abs / 1e6, 1)}M`;
+  if (abs >= 1e3)  return `${sign}$${fmt(abs / 1e3, 0)}K`;
+  return `${sign}$${fmt(abs, 2)}`;
 };
 
 const fmtX = (n) => n == null ? NA : `${fmt(n, 1)}×`;
@@ -160,21 +160,6 @@ function tierClassFor(tier) {
 // their own sentinels ("ETF", "HODL").
 function tierLabelFor(tier) {
   return (TIER_META[tier] && TIER_META[tier].label) || tier || "";
-}
-
-/* ════════════════════════════════════════════════════════════════════════
-   Cursor-tracking card glow (desktop only)
-   ════════════════════════════════════════════════════════════════════════ */
-
-function attachCardGlow() {
-  if (window.matchMedia("(max-width: 768px)").matches) return;
-  document.querySelectorAll(".card, .hero-verdict").forEach(card => {
-    card.addEventListener("mousemove", (e) => {
-      const rect = card.getBoundingClientRect();
-      card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
-      card.style.setProperty("--my", `${e.clientY - rect.top}px`);
-    });
-  });
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -379,7 +364,6 @@ function ensureLimitBanner() {
   el.hidden = true;
   el.innerHTML = `
     <div class="limit-banner__inner">
-      <span class="limit-banner__icon" aria-hidden="true">⏳</span>
       <div class="limit-banner__copy">
         <div class="limit-banner__title">Daily search limit</div>
         <div class="limit-banner__msg"></div>
@@ -420,43 +404,34 @@ function renderResults(d) {
     _ANALYZE_TICK_TIMER = setInterval(() => refreshAnalyzeTick(d.ticker), 30000);
   }
 
-  // Reset scenario chart back to base for each new analysis
-  _DCF_CHART_SCENARIO = "base";
-  document.querySelectorAll("[data-dcf-sc]").forEach(b =>
-    b.classList.toggle("active", b.dataset.dcfSc === "base")
-  );
-
   // A new ticker opens on its valuation, not on whichever tab the previous
   // company was left on.  _pendingTickerTab lets a #tab= deep link override
   // this for the one analysis it was requested for.
   switchTickerTab(_pendingTickerTab || "dcf");
   _pendingTickerTab = null;
 
-  // Zone 1 needs the valuation and nothing else, so it paints on its own and
-  // the panels below can resolve in their own time.
+  // The verdict needs the valuation and nothing else, so it paints on its own.
   resetPanels();
   renderZone1(d);
   $("results").scrollIntoView({ behavior: "smooth", block: "start" });
 
-  // Zone 2 on the next frame: four independent panels.
+  // The panels on the next frame, then the detail, so neither holds up the
+  // verdict.
   requestAnimationFrame(() => {
     renderPanels(d);
-    // Zone 3 after them: collapsed detail, never in the way of either zone.
     requestAnimationFrame(() => renderZone3(d));
   });
 }
 
 // ── Ticker-page tabs ────────────────────────────────────────────────────
-// Zone 3 used to be one endless scroll.  Its 16 cards are now partitioned by
-// a data-tab attribute in the markup (Valuation 10 / Lynch 1 / Analysis 5)
-// and this strip toggles which set is in flow.  Same .tab-btn + lazy-init
-// idiom as switchTemplatesTab, so there is one tab pattern on the page.
+// Every section carries a data-tab attribute in the markup and this strip
+// toggles which set is in flow.
 // Lynch is behind LYNCH_ENABLED (server-side, injected by the template). With
 // it off the tab is never rendered, so it is not a tab that exists and is
 // hidden -- it is absent from this list, which is what makes #tab=lynch fail
 // readTabHash's membership check and fall back to DCF with no special case.
 const _LYNCH_ENABLED = (typeof window !== "undefined" && window.VALUS_LYNCH_ENABLED === true);
-const _TICKER_TABS = _LYNCH_ENABLED ? ["dcf", "lynch", "analysis"] : ["dcf", "analysis"];
+const _TICKER_TABS = _LYNCH_ENABLED ? ["dcf", "lynch", "analysis", "news"] : ["dcf", "analysis", "news"];
 let _activeTickerTab  = "dcf";
 let _pendingTickerTab = null;   // set by a #tab= deep link, consumed once
 
@@ -474,7 +449,7 @@ function _loadStatementsOnce() {
 // Charts owned by each tab, resized when their tab becomes visible.
 function _resizeTabCharts(name) {
   const byTab = {
-    dcf:      [dcfChartInstance, valuationHistoryChartInstance, valuationHistoryIVChartInstance],
+    dcf:      [valuationHistoryChartInstance, valuationHistoryIVChartInstance],
     analysis: [priceChartInstance],
     lynch:    [],            // no charts; kept so an enabled Lynch tab is a no-op here
   };
@@ -554,15 +529,8 @@ function setupTickerTabs() {
 // the rest of the drawer, and both zones above it, intact.
 function renderZone3(d) {
   const steps = [
-    () => renderValuationDetail(d),
-    () => renderAssumptionEditor(d),
+    () => window.ValusModel.render(d),
     () => renderHaikuVerdict(d),
-    () => renderMethodology(d),
-    () => renderSanityCard(d),
-    () => renderFlipCard(d),
-    () => renderReverseDcfCard(d),
-    () => renderScenarios(d),
-    () => renderMiniStats(d),
     () => renderQualityCard(d),
     () => renderMoatCard(d),
     () => renderBuffettCard(d),
@@ -573,8 +541,6 @@ function renderZone3(d) {
     () => renderDetailPanels(d),
     () => syncAddPortfolioButtonForCurrent(),
     () => syncAddWatchlistButtonForCurrent(),
-    () => { if (typeof window._cdReset === "function") window._cdReset(); },
-    () => attachCardGlow(),
   ];
   for (const step of steps) {
     try { step(); } catch (e) { console.error("[zone3]", e); }
@@ -611,7 +577,7 @@ function renderETFHero(d) {
     if (etfChartInstance) etfChartInstance.destroy();
     const hist = d.price_history;
     const up = hist[hist.length - 1].close >= hist[0].close;
-    const color = up ? "#34d399" : "#f87171";
+    const color = "#17191c";
     etfChartInstance = new Chart(ctx, {
       type: "line",
       data: {
@@ -619,20 +585,20 @@ function renderETFHero(d) {
         datasets: [{
           data: hist.map(h => h.close),
           borderColor: color, borderWidth: 2,
-          backgroundColor: up ? "rgba(52,211,153,0.10)" : "rgba(248,113,113,0.10)",
+          backgroundColor: "rgba(0,0,0,0)",
           fill: true, tension: 0.25, pointRadius: 0, pointHoverRadius: 4
         }]
       },
       options: {
         responsive: true, maintainAspectRatio: false,
         plugins: { legend: { display: false }, tooltip: {
-          backgroundColor: "#11151d", borderColor: "rgba(255,255,255,0.08)", borderWidth: 1,
-          titleColor: "#f5f7fa", bodyColor: "#b6bdcb",
+          backgroundColor: "#17191c", borderColor: "#17191c", borderWidth: 1,
+          titleColor: "#ffffff", bodyColor: "#d5d8dc",
           callbacks: { label: c => `$${fmt(c.parsed.y, 2)}` }
         } },
         scales: {
-          x: { ticks: { color: "#6b7382", maxTicksLimit: 7, autoSkip: true, maxRotation: 0, font: { size: 11 }, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
-          y: { ticks: { color: "#6b7382", callback: v => `$${fmt(v, 0)}` }, grid: { color: "rgba(255,255,255,0.04)" } }
+          x: { ticks: { color: "#5b6168", maxTicksLimit: 7, autoSkip: true, maxRotation: 0, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
+          y: { ticks: { color: "#5b6168", callback: v => `$${fmt(v, 0)}` }, grid: { color: "rgba(23,25,28,0.10)" } }
         }
       }
     });
@@ -647,10 +613,10 @@ function renderETFHero(d) {
     const sync = () => {
       if (pfHas(tkr)) {
         etfAdd.classList.add("starred");
-        etfAdd.textContent = "★ In Portfolio";
+        etfAdd.textContent = "In Portfolio";
       } else {
         etfAdd.classList.remove("starred");
-        etfAdd.textContent = "★ Add to Portfolio";
+        etfAdd.textContent = "Add to Portfolio";
       }
     };
     etfAdd.onclick = () => {
@@ -735,7 +701,7 @@ function renderBTCHero(d) {
   $("btcHigh").textContent = high != null ? fmtPrice(high) : "N/A";
   $("btcLow").textContent  = low  != null ? fmtPrice(low)  : "N/A";
 
-  // Render chart with orange BTC theme
+  // Render chart
   const canvas = $("btcChart");
   if (canvas && hist.length > 0) {
     const ctx = canvas.getContext("2d");
@@ -748,19 +714,19 @@ function renderBTCHero(d) {
         labels,
         datasets: [{
           data: prices,
-          borderColor: "#f7931a",
-          borderWidth: 2.5,
+          borderColor: "#17191c",
+          borderWidth: 2,
           backgroundColor: (ctx) => {
             const chart = ctx.chart;
             const { ctx: c, chartArea } = chart;
-            if (!chartArea) return "rgba(247, 147, 26, 0.10)";
+            if (!chartArea) return "rgba(23,25,28,0)";
             const grad = c.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
-            grad.addColorStop(0, "rgba(247, 147, 26, 0.45)");
-            grad.addColorStop(1, "rgba(247, 147, 26, 0)");
+            grad.addColorStop(0, "rgba(23,25,28,0)");
+            grad.addColorStop(1, "rgba(23,25,28,0)");
             return grad;
           },
           fill: true, tension: 0.3, pointRadius: 0, pointHoverRadius: 5,
-          pointHoverBackgroundColor: "#ffd685", pointHoverBorderColor: "#f7931a"
+          pointHoverBackgroundColor: "#17191c", pointHoverBorderColor: "#ffffff"
         }]
       },
       options: {
@@ -768,14 +734,14 @@ function renderBTCHero(d) {
         plugins: {
           legend: { display: false },
           tooltip: {
-            backgroundColor: "#1a1408", borderColor: "#f7931a",
-            borderWidth: 1, titleColor: "#ffd685", bodyColor: "#d9c8a5",
+            backgroundColor: "#17191c", borderColor: "#17191c",
+            borderWidth: 1, titleColor: "#ffffff", bodyColor: "#d5d8dc",
             callbacks: { label: c => `$${fmt(c.parsed.y, 2)}` }
           }
         },
         scales: {
-          x: { ticks: { color: "#b8a37a", maxTicksLimit: 7, autoSkip: true, maxRotation: 0, font: { size: 11 }, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
-          y: { ticks: { color: "#b8a37a", callback: v => `$${fmt(v / 1000, 0)}k` }, grid: { color: "rgba(247, 147, 26, 0.06)" } }
+          x: { ticks: { color: "#5b6168", maxTicksLimit: 7, autoSkip: true, maxRotation: 0, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
+          y: { ticks: { color: "#5b6168", callback: v => `$${fmt(v / 1000, 0)}k` }, grid: { color: "rgba(23,25,28,0.10)" } }
         }
       }
     });
@@ -787,10 +753,10 @@ function renderBTCHero(d) {
     const updateBtcAddState = () => {
       if (pfHas("BTC-USD")) {
         btcAdd.classList.add("starred");
-        btcAdd.textContent = "★ In Portfolio";
+        btcAdd.textContent = "In Portfolio";
       } else {
         btcAdd.classList.remove("starred");
-        btcAdd.textContent = "★ Add to Portfolio";
+        btcAdd.textContent = "Add to Portfolio";
       }
     };
     btcAdd.onclick = () => {
@@ -831,78 +797,13 @@ function renderBTCHero(d) {
    Zone 1, the verdict card: six fields, nothing else
    ════════════════════════════════════════════════════════════════════════ */
 
-// Port of agents/_shared/valuation.ts. The engine reaches its number by a
-// banking blend, an analyst target or a sector method on some tickers, and the
-// page must not present any of those as a discounted cash flow.
-const NON_DCF_METHOD = /analyst target|multiple|p\s*\/\s*[be]\b|price[- ]to[- ](?:book|earnings|sales|revenue)|book value|ev\s*\/\s*(?:revenue|sales|ebitda)|p\s*\/\s*revenue|cash[- ]only|distress|liquidation|comparable|banking|net asset value|sultan split/i;
-const METHOD_BLEND = /\+[^%]*\d\s*%|\d\s*%[^+]*\+|\bblend/i;
-
-function valuationPathOf(d) {
-  const raw = d && typeof d.iv_source_label === "string" ? d.iv_source_label.trim() : "";
-  // No label: the engine's default path is a discounted cash flow.
-  if (!raw) return { label: null, isDcf: true };
-  return {
-    label: raw,
-    isDcf: /\bdcf\b/i.test(raw) && !NON_DCF_METHOD.test(raw) && !METHOD_BLEND.test(raw),
-  };
-}
-
-// Plain words for the method field, in the reader's vocabulary.
-function methodSentence(path) {
-  if (path.isDcf) return "Discounted cash flow";
-  const l = (path.label || "").toLowerCase();
-  if (l.includes("analyst target")) return "Analyst price targets, not a cash-flow model";
-  if (l.includes("banking"))        return "A banking blend of book value and earnings, not a cash-flow model";
-  if (l.includes("multiple"))       return "Valuation multiples, not a cash-flow model";
-  if (l.includes("distress") || l.includes("cash-only"))
-    return "A distress-based estimate, not a cash-flow model";
-  return path.label + ", not a cash-flow model";
-}
-
-const CONF_WORD = { high: "High", medium: "Medium", moderate: "Medium", low: "Low" };
-
-// Plain-English copy for every DCF input, keyed by display label.  Module-level
-// so the read-only assumptions grid and the editable assumption fields quote the
-// same sentence and cannot drift apart.
-const ASSUMPTION_TIPS = {
-  "WACC":            "Weighted Average Cost of Capital, the blended discount rate VALUS uses to bring future cash flows to today's value. Higher WACC = lower fair value.",
-  "Cost of Equity":  "What equity investors demand as a return, given the stock's risk (beta) relative to the broader market. Built from CAPM: risk-free rate + beta × equity risk premium.",
-  "Cost of Debt":    "After-tax interest rate the company effectively pays on its borrowings. Lower than cost of equity because interest is tax-deductible.",
-  "Beta":             "How volatile the stock is vs. the S&P 500. 1.0 = moves with the market; >1 = more volatile; <1 = less volatile. Higher beta → higher cost of equity.",
-  "Stage 1 growth":  "Annual revenue/FCF growth rate VALUS assumes for years 1-5 of the forecast.",
-  "Stage 2 growth":  "Growth during years 6-10, typically tapered down from Stage 1 as competition compresses margins.",
-  "Terminal growth": "Perpetual growth rate after year 10. Usually 2-3% (≈ long-run GDP). Anchors the terminal-value calculation.",
-  "Tax rate":         "Effective tax rate applied to operating income. Used to compute after-tax cash flows.",
-  "Base FCF":         "Trailing twelve-month free cash flow, the starting point for the 10-year projection.",
-  "Net debt":         "Total debt minus cash. Subtracted from enterprise value to get equity value. Negative means the company has more cash than debt.",
-  "Shares out":       "Diluted shares outstanding. Equity value is divided by this to get per-share fair value.",
-  "Years projected":  "How many years of explicit cash flow are forecast before applying the terminal value formula.",
+// How the number was reached, in plain words.
+const METHOD_WORDS = {
+  cash_flow:  "The cash it should make over time, in today's money",
+  book_value: "What its shareholders own and what it earns on that",
 };
 
-// Attach the shared assumption copy to a ⓘ icon, given [elementId, TIPS key]
-// pairs.  The floating-tip system is delegated on document and auto-augments any
-// [data-tip] with tabindex, role and aria-label, so setting the attribute is the
-// whole wiring: hover, tap, Enter/Space and screen readers all come along.  Each
-// icon is a sibling of its label rather than part of it, so clicking the label
-// text still reaches the control.
-function wireTipIcons(pairs) {
-  for (const [tipId, key] of pairs) {
-    const el = $(tipId);
-    if (!el) continue;
-    const tip = ASSUMPTION_TIPS[key];
-    if (tip) {
-      el.setAttribute("data-tip", tip);
-      // Name it ourselves: _augment derives aria-label from element text, and a
-      // bare glyph would otherwise announce as "ⓘ: Annual revenue…".
-      el.setAttribute("aria-label", `${key}: ${tip}`);
-      el.hidden = false;
-    } else {
-      el.removeAttribute("data-tip");
-      el.removeAttribute("aria-label");
-      el.hidden = true;
-    }
-  }
-}
+const CONF_WORD = { high: "High", medium: "Moderate", moderate: "Moderate", low: "Low" };
 
 // Zone 1 needs only the valuation itself, so it paints before the panels and
 // never waits on them. Every slot is written on every render, so a missing
@@ -925,7 +826,7 @@ function renderZone1(d) {
   badge.classList.add(d.extreme_mos_flag ? "tier-info" : tierCls);
   $("vTierLabel").textContent = d.extreme_mos_flag
     ? "Unreliable data"
-    : (pf.label || "Verdict pending");
+    : t(`tier.${pf.tier}.label`, pf.label || "Verdict pending");
 
   // 2. What it looks worth. The band is the answer; a point estimate to the
   //    cent implies a precision this model does not have.
@@ -934,7 +835,7 @@ function renderZone1(d) {
     d.extreme_mos_flag                ? "Not available"
     : (lo != null && hi != null)      ? fmtBand(lo, hi)
     : (d.intrinsic_value != null)     ? `about ${fmtPriceCompact(d.intrinsic_value)}`
-    : "Not available";
+    : "Not valued";
 
   // 3. Price today
   animateNumber($("vPrice"), 0, d.current_price || 0, 600, v => fmtPrice(v));
@@ -943,7 +844,7 @@ function renderZone1(d) {
   const conf = (d.dcf_confidence || "").toLowerCase();
   const confEl = $("vConfidence");
   if (confEl) {
-    confEl.textContent = conf && conf !== "not_applicable"
+    confEl.textContent = conf && conf !== "not_applicable" && d.model
       ? (CONF_WORD[conf] || (d.dcf_confidence_label || conf))
       : "Not applicable";
     // No tone class: confidence is not a good/bad axis. It reports how far the
@@ -954,152 +855,52 @@ function renderZone1(d) {
   }
 
   // 5. How it was valued
-  const path = valuationPathOf(d);
   const methodEl = $("vMethod");
   if (methodEl) {
-    methodEl.textContent = methodSentence(path);
-    methodEl.title = path.label || "";
-    methodEl.classList.toggle("vfield__value--warn", !path.isDcf);
+    methodEl.textContent = METHOD_WORDS[d.valuation_method] || "Not enough to go on";
+    methodEl.title = d.model ? d.model.method_label : "";
   }
 
   // 6. In one line
   $("vVerdict").textContent = d.extreme_mos_flag
     ? "VALUS can't produce a reliable valuation for this ticker, likely a data issue (share-class mismatch, forward-earnings spike, or a stale/split-adjusted price). Treat this as no signal."
     : (vs.verdict || pf.narrative || "");
+
+  renderPriceLens(d);
 }
 
-/* ════════════════════════════════════════════════════════════════════════
-   Zone 3, valuation detail: the numbers that used to crowd the hero
-   ════════════════════════════════════════════════════════════════════════ */
-
-function renderValuationDetail(d) {
-  const iv = d.intrinsic_value || 0;
-  const ivEl = $("vIV");
-  if (ivEl) animateNumber(ivEl, 0, iv, 400, v => fmtPrice(v));
-
-  // The 52-week range lives on the hr-bar slider further down this card; a
-  // second copy as a headline figure said the same thing twice.
-
-  renderIvBand(d);
-
-  // Say how this one number relates to the range the hero leads with. The
-  // point estimate is the model run at VALUS's own assumptions; the range is
-  // the same model at +/-1pp of WACC and +/-0.5pp of long-run growth. The
-  // estimate is NOT the midpoint of that range -- the DCF is convex in the
-  // discount rate, so it usually sits below centre -- and saying "midpoint"
-  // would be a fourth claim the numbers don't support.
-  const relEl = $("vIvRelation");
-  if (relEl) {
-    const lo = d.iv_range_low, hi = d.iv_range_high;
-    if (d.extreme_mos_flag || iv <= 0) {
-      relEl.textContent = "";
-    } else if (lo != null && hi != null && hi > lo) {
-      const at = Math.round(((iv - lo) / (hi - lo)) * 100);
-      const where = at <= 2  ? "at the bottom of"
-                  : at >= 98 ? "at the top of"
-                  : Math.abs(at - 50) <= 3 ? "near the centre of"
-                  : `${at}% of the way up`;
-      relEl.textContent =
-        `${fmtPrice(iv)} is the estimate at VALUS's own assumptions. It sits `
-        + `${where} the ${fmtPrice(lo)} to ${fmtPrice(hi)} range in the verdict above, `
-        + `which moves the discount rate a point either way and long-run growth `
-        + `half a point either way.`;
-    } else {
-      relEl.textContent =
-        `${fmtPrice(iv)} is the estimate at VALUS's own assumptions. VALUS could `
-        + `not price this company across a range of rates, so there is no range `
-        + `to compare it against.`;
-    }
-  }
-
-  // Margin of safety
-  const mos = d.margin_of_safety;
-  const fillEl = $("vMosFill");
-  const pctEl  = $("vMosPct");
-  if (pctEl) {
-    if (d.extreme_mos_flag) {
-      pctEl.innerHTML = `<span class="mos-na">N/A</span><span class="mos-confidence-chip" title="VALUS can't produce a reliable margin of safety for this ticker. The underlying data (often a share-class mismatch, a forward-earnings spike, or a stale/split-adjusted price) makes the valuation unreliable, treat it as no signal, not as undervalued.">data issue</span>`;
-      pctEl.classList.remove("mos-pct--up", "mos-pct--down");
-      if (fillEl) { fillEl.style.width = "0%"; fillEl.classList.remove("positive", "negative"); }
-    } else if (mos != null) {
-      pctEl.textContent = fmtPct(mos);
-      pctEl.classList.toggle("mos-pct--up", mos > 0);
-      pctEl.classList.toggle("mos-pct--down", mos < 0);
-      if (fillEl) {
-        const widthPct = Math.min(Math.abs(mos), 100) / 2;
-        if (mos >= 0) {
-          fillEl.style.left = "50%"; fillEl.style.right = "auto"; fillEl.style.width = `${widthPct}%`;
-          fillEl.classList.add("positive"); fillEl.classList.remove("negative");
-        } else {
-          fillEl.style.right = "50%"; fillEl.style.left = "auto"; fillEl.style.width = `${widthPct}%`;
-          fillEl.classList.add("negative"); fillEl.classList.remove("positive");
-        }
-      }
-    } else {
-      pctEl.textContent = "N/A";
-      pctEl.classList.remove("mos-pct--up", "mos-pct--down");
-      if (fillEl) fillEl.style.width = "0%";
-    }
-  }
-
-  // Strategic floor breakdown
-  const floorEl = $("vIvFloorBreakdown");
-  if (floorEl) {
-    const sf = d.strategic_floor;
-    if (sf && sf.applied && sf.dcf_iv != null && sf.floor_iv != null) {
-      floorEl.classList.remove("hidden");
-      floorEl.innerHTML = `
-        <span class="iv-floor__lbl">DCF model</span>
-        <span class="iv-floor__val">${fmtPrice(sf.dcf_iv)}</span>
-        <span class="iv-floor__sep">·</span>
-        <span class="iv-floor__lbl">Strategic floor</span>
-        <span class="iv-floor__val iv-floor__val--floor">${fmtPrice(sf.floor_iv)}</span>
-        <span class="iv-floor__sep">·</span>
-        <span class="iv-floor__lbl">Used</span>
-        <span class="iv-floor__val iv-floor__val--used">${fmtPrice(d.intrinsic_value)}</span>`;
-    } else {
-      floorEl.classList.add("hidden");
-      floorEl.innerHTML = "";
-    }
-  }
-
-  // AI-adjusted IV breakdown
-  const aiEl = $("vAiIvBreakdown");
-  if (aiEl) {
-    const ai = d.ai_adjusted_iv, meta = d.ai_dcf_tweaks;
-    if (ai != null && d.intrinsic_value != null && meta) {
-      const up = meta.uplift_pct;
-      const upTxt = up != null ? `${up >= 0 ? "+" : ""}${up.toFixed(1)}%` : "";
-      const g = meta.growth_delta_pp, w = meta.wacc_delta_pp;
-      const dialTxt = [
-        g ? `growth ${g >= 0 ? "+" : ""}${g.toFixed(1)}pp` : "",
-        w ? `WACC ${w >= 0 ? "+" : ""}${w.toFixed(2)}pp` : "",
-      ].filter(Boolean).join(" · ");
-      const tip = (meta.rationale ? meta.rationale + ", " : "") + dialTxt;
-      aiEl.classList.remove("hidden");
-      aiEl.innerHTML = `
-        <span class="iv-floor__lbl">DCF</span>
-        <span class="iv-floor__val">${fmtPrice(d.intrinsic_value)}</span>
-        <span class="iv-floor__sep">·</span>
-        <span class="iv-floor__lbl">VALUS</span>
-        <span class="iv-floor__val iv-floor__val--ai" title="${escHtml(tip)}">${fmtPrice(ai)}</span>
-        <span class="iv-floor__sep">·</span>
-        <span class="iv-floor__lbl">${upTxt} vs DCF</span>`;
-    } else {
-      aiEl.classList.add("hidden");
-      aiEl.innerHTML = "";
-    }
-  }
-
-  // Reasons behind the verdict
-  const reasons = $("vReasons");
-  if (reasons) {
-    reasons.innerHTML = ((d.verdict_summary || {}).reasons || []).map((r, i) =>
-      `<div class="reason"><span class="reason__num">${i + 1}</span><span class="reason__txt">${escHtml(r)}</span></div>`
-    ).join("");
-  }
-
-  renderHeroInsights(d);
+// The past year's price with today's range laid over it.  The range is today's
+// estimate, not a history of estimates, and the note under the chart says so.
+// No history means no chart and the card falls back to one column.
+function renderPriceLens(d) {
+  const host = $("vLens"), body = $("vBody"), note = $("vLensNote");
+  if (!host || !body || !window.ValusGlass) return;
+  const ok = !d.extreme_mos_flag && d.iv_range_low != null && d.iv_range_high != null;
+  const points = _filterPriceRange(d.price_history || [], "1Y");
+  const lo = d.iv_range_low, hi = d.iv_range_high, px = d.current_price;
+  const where = !ok || px == null ? ""
+    : px < lo ? "below the range" : px > hi ? "above the range"
+    // "Inside" alone reads as a contradiction beside "overvalued by 18%" when
+    // the price is pressed against one end, so name the end.
+    : (px - lo) / (hi - lo) >= 0.75 ? "near the top of the range"
+    : (px - lo) / (hi - lo) <= 0.25 ? "near the bottom of the range" : "inside the range";
+  // Banks and other non-DCF names carry one estimate and no range.
+  const mid = !ok && !d.extreme_mos_flag && d.intrinsic_value > 0 ? d.intrinsic_value : null;
+  const drawn = window.ValusGlass.lens(host, {
+    points, price: px, lo: ok ? lo : null, hi: ok ? hi : null, mid,
+    labels: {
+      worth: t("lens.range", "Fair value range"),
+      today: t("lens.today", "Today"),
+      aria: `Price over the past year, now ${fmtPrice(px)}` +
+            (ok ? `, ${where} VALUS estimates today: ${fmtBand(lo, hi)}.`
+                : mid ? `, against today's estimate of about ${fmtPriceCompact(mid)}.` : "."),
+    },
+  });
+  body.classList.toggle("is-plain", !drawn);
+  if (note) note.textContent = !drawn ? ""
+    : ok  ? `Price over the past year. The glass is today's estimated range, and the price is ${where}.`
+    : mid ? "Price over the past year. The glass bar is today's estimate."
+          : "Price over the past year.";
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -1115,7 +916,7 @@ function setPanelState(id, state, message) {
   const msg = panel.querySelector("[data-panel-msg]");
   if (msg) msg.textContent = message || "";
   const status = panel.querySelector("[data-panel-status]");
-  if (status) status.textContent = state === "unavailable" ? "not available" : "";
+  if (status) status.textContent = state === "unavailable" && !/^Nothing/.test(message || "") ? "not available" : "";
 }
 
 function resetPanels() {
@@ -1155,7 +956,6 @@ function renderCatalystPanel(d) {
       const chips = [];
       if (d.policy_tailwind) chips.push(`<span class="strategic-chip strategic-chip--up">⬈ Policy tailwind</span>`);
       if (d.policy_headwind) chips.push(`<span class="strategic-chip strategic-chip--down">⬊ Policy headwind</span>`);
-      if (d.strategic_floor_applied) chips.push(`<span class="strategic-chip strategic-chip--info">IV floor applied</span>`);
       $("vStrategicChips").innerHTML = chips.join("");
     } else {
       banner.classList.add("hidden");
@@ -1206,32 +1006,13 @@ function renderRedflagPanel(d) {
   const bullets = $("riskBullets");
   if (!summary || !chips || !bullets) return "Red-flag panel is missing from the page.";
 
-  const conf  = (d.iv_confidence || "").toLowerCase();
   const risks = (d.risk_labels || []).filter(Boolean);
   const head  = (d.policy_headwind_labels || []).filter(Boolean);
-  const warns = (d.dcf_confidence_warnings || []).filter(Boolean);
-  const waccRisk = !!d.wacc_risk_applied;
-  const hasAnything = risks.length || head.length || warns.length || waccRisk || (conf && conf !== "high");
-
-  if (!hasAnything) {
-    summary.innerHTML = `<span class="risk-pill risk-pill--clean">Clean read, no material risk flags</span>`;
-    chips.innerHTML = "";
-    bullets.innerHTML = "";
-    return null;
-  }
-
-  const confTone = conf === "high" ? "clean"
-                 : (conf === "moderate" || conf === "medium") ? "warn"
-                 : conf === "low" ? "neg" : "info";
-  summary.innerHTML =
-    `<span class="risk-pill risk-pill--${confTone}">${escHtml(conf ? `Confidence: ${conf}` : "Confidence: n/a")}</span>` +
-    (waccRisk ? `<span class="risk-pill risk-pill--neg">WACC surcharge +100bp</span>` : "");
-
-  chips.innerHTML = [
-    ...risks.map(r => `<span class="risk-chip risk-chip--neg">${escHtml(r)}</span>`),
-    ...head.map(h => `<span class="risk-chip risk-chip--neg">Policy headwind: ${escHtml(h)}</span>`),
-  ].join("");
-  bullets.innerHTML = warns.slice(0, 5).map(w => `<li>${escHtml(w)}</li>`).join("");
+  if (!risks.length && !head.length) return "Nothing serious found in recent news or filings.";
+  summary.innerHTML = "";
+  chips.innerHTML = "";
+  bullets.innerHTML = [...risks, ...head.map(h => `Policy headwind: ${h}`)]
+    .map(x => `<li>${escHtml(x)}</li>`).join("");
   return null;
 }
 
@@ -1277,227 +1058,6 @@ function renderCompanyPanel(d) {
     : "No company profile or key figures available for this ticker.";
 }
 
-/* ════════════════════════════════════════════════════════════════════════
-   Zone 3, the assumption editor. Auto-calibrated by default, editable here.
-   ════════════════════════════════════════════════════════════════════════ */
-
-function renderAssumptionEditor(d) {
-  const num = v => (v == null || isNaN(v)) ? "" : String(Math.round(Number(v) * 10) / 10);
-  const set = (id, v) => { const el = $(id); if (el) el.value = v; };
-  set("drwS1", num(d.stage1_growth));
-  set("drwS2", num(d.stage2_growth));
-  set("drwTg", num(d.terminal_growth));
-  set("drwYrs", d.projection_years || 10);
-
-  // Quote the same copy the read-only assumptions grid uses, so the two
-  // descriptions of a field can never drift apart.
-  wireTipIcons([
-    ["tipDrwS1",  "Stage 1 growth"],
-    ["tipDrwS2",  "Stage 2 growth"],
-    ["tipDrwTg",  "Terminal growth"],
-    ["tipDrwYrs", "Years projected"],
-  ]);
-
-  const ticker = d.ticker;
-  const apply = $("drwApply");
-  if (apply) apply.onclick = () => {
-    const params = {};
-    const s1 = $("drwS1").value, s2 = $("drwS2").value;
-    const tg = $("drwTg").value, yrs = $("drwYrs").value;
-    if (yrs) params.years    = yrs;
-    if (s1)  params.growth1  = s1;
-    if (s2)  params.growth2  = s2;
-    if (tg)  params.terminal = tg;
-    analyze(ticker, params);
-  };
-  const reset = $("drwReset");
-  if (reset) reset.onclick = () => analyze(ticker, {});
-}
-
-function renderIvBand(d) {
-  const wrap = document.getElementById("vIvBand");
-  if (!wrap) return;
-  const lo = d.iv_range_low, hi = d.iv_range_high, mid = d.intrinsic_value;
-  const px = d.current_price;
-  if (lo == null || hi == null || !mid || hi <= lo) {
-    wrap.classList.add("hidden");
-    return;
-  }
-  wrap.classList.remove("hidden");
-
-  // Zone 1 owns the range line; this draws the bar and its footnote.
-
-  // The track is exactly the IV range: lo at 0%, hi at 100%.  The axis used to
-  // widen to swallow an outside price, which kept the marker on the track but
-  // squeezed the band itself into a sliver at one end.  Now the price marker
-  // becomes a caret just past the end it left, matching the 52-week bar.
-  const span = (hi - lo) || 1;
-  const raw  = v => ((v - lo) / span) * 100;
-  const pos  = v => Math.max(0, Math.min(100, raw(v)));
-
-  const spanEl = document.getElementById("vIvBandSpan");
-  spanEl.style.left  = `${pos(lo)}%`;
-  spanEl.style.width = `${Math.max(1, pos(hi) - pos(lo))}%`;
-  document.getElementById("vIvBandMid").style.left = `${pos(mid)}%`;
-
-  // Endpoint reference marks. Full precision here: the rounding is a headline
-  // concern, and these sit under the track as small muted numbers.
-  const loEl = document.getElementById("vIvBandLow");
-  const hiEl = document.getElementById("vIvBandHigh");
-  if (loEl) loEl.textContent = fmtPrice(lo);
-  if (hiEl) hiEl.textContent = fmtPrice(hi);
-
-  const priceEl = document.getElementById("vIvBandPrice");
-  const labelEl = document.getElementById("vIvBandPriceLabel");
-  if (px != null) {
-    const rawPx = raw(px);
-    const at    = pos(px);
-    priceEl.style.left = `${at}%`;
-    priceEl.classList.remove("hidden");
-    priceEl.classList.toggle("iv-band__price--below", rawPx < 0);
-    priceEl.classList.toggle("iv-band__price--above", rawPx > 100);
-    priceEl.title = `Today's price ${fmtPrice(px)}`;
-    if (labelEl) {
-      labelEl.textContent = fmtPrice(px);
-      // The label rides the marker mid-track and pins flush at either end, which
-      // is exactly where the caret sits when the price is out of range, so it
-      // can never bleed past the card edge.  Percentages only: this card can
-      // be on a hidden tab at render time, and a hidden element measures zero.
-      if (at <= 8)       { labelEl.style.left = "0%";     labelEl.style.transform = "translateX(0)"; }
-      else if (at >= 92) { labelEl.style.left = "100%";   labelEl.style.transform = "translateX(-100%)"; }
-      else               { labelEl.style.left = `${at}%`; labelEl.style.transform = "translateX(-50%)"; }
-      labelEl.hidden = false;
-    }
-  } else {
-    priceEl.classList.add("hidden");
-    priceEl.classList.remove("iv-band__price--below", "iv-band__price--above");
-    if (labelEl) { labelEl.textContent = ""; labelEl.hidden = true; }
-  }
-
-  // Say why the band is the width it is, and say plainly where the price sits
-  // relative to it — that is the actual question the page exists to answer.
-  const parts = [];
-  if (px != null) {
-    if (px < lo)      parts.push(`Today's price of ${fmtPrice(px)} is below that whole range.`);
-    else if (px > hi) parts.push(`Today's price of ${fmtPrice(px)} is above that whole range.`);
-    else              parts.push(`Today's price of ${fmtPrice(px)} sits inside that range.`);
-  }
-  parts.push(
-    "The range comes from moving the discount rate a percentage point either " +
-    "way and the long-run growth rate half a point either way. Nobody can " +
-    "observe those two numbers, so this is the ordinary uncertainty in the estimate."
-  );
-  const tv = d.terminal_value_share_pct;
-  if (tv != null && tv > 70) {
-    parts.push(
-      `It is wide here because ${tv}% of the value sits beyond year ten, ` +
-      "where small changes to those assumptions compound."
-    );
-  }
-  document.getElementById("vIvBandFoot").textContent = parts.join(" ");
-}
-
-function renderHeroInsights(d) {
-  // ── Market-implied scenario line (under the fair-value block) ──
-  // Frames the gap between price and fair value as "what the market is
-  // pricing in", not as the model being wrong.  Lynch's reframe.
-  const scWrap = document.getElementById("vIvScenario");
-  const scTxt  = document.getElementById("vIvScenarioText");
-  if (scWrap && scTxt) {
-    const ig0 = d.implied_growth_pct;
-    const mg0 = d.model_growth_pct;
-    if (ig0 != null && mg0 != null && Math.abs(ig0 - mg0) >= 1) {
-      const verb = ig0 > mg0 ? "is pricing" : "is pricing for only";
-      scTxt.innerHTML =
-        `Market <strong>${verb} ${fmt(ig0, 1)}%</strong> annual growth · ` +
-        `VALUS forecasts <strong>${fmt(mg0, 1)}%</strong>`;
-      scWrap.classList.remove("hidden");
-    } else {
-      scWrap.classList.add("hidden");
-    }
-  }
-
-  // ── Implied growth vs sector ceiling ──
-  const ig = d.implied_growth_pct;
-  const ceil = d.sector_growth_ceiling_pct;
-  const igWrap = document.getElementById("viImpliedWrap");
-  const igEl   = document.getElementById("viImplied");
-  const igHint = document.getElementById("viImpliedHint");
-  if (ig != null) {
-    igEl.textContent = `${fmt(ig, 1)}%`;
-    if (ceil != null) {
-      const ratio = ig / ceil;
-      let cls = "ok";
-      if (ratio > 1.5)      cls = "speculative";
-      else if (ratio > 1.2) cls = "stretched";
-      else if (ratio > 0.9) cls = "ok";
-      else                  cls = "conservative";
-      igEl.className = `hero-insight__value ig-${cls}`;
-      igHint.textContent = `vs ${fmt(ceil, 1)}% sector ceiling`;
-    } else {
-      igEl.className = "hero-insight__value";
-      igHint.textContent = "";
-    }
-    igWrap.hidden = false;
-  } else {
-    if (igEl)   { igEl.textContent = ""; igEl.className = "hero-insight__value"; }
-    if (igHint) igHint.textContent = "";
-    if (igWrap) igWrap.hidden = true;
-  }
-
-  // ── 52-week range marker ──
-  // The track always spans the true 52-week low..high.  When today's price sits
-  // outside that span the thumb becomes a caret pinned just past the end it
-  // left, and a note says how far out it is.  Clamping the dot to the edge
-  // instead read as a broken control, and a price outside its own 52-week range
-  // is usually real news (a fresh high or low) rather than a data glitch.
-  const lo = d.fifty_two_week_low;
-  const hi = d.fifty_two_week_high;
-  const px = d.current_price;
-  const rWrap = document.getElementById("viRangeWrap");
-  const mk    = document.getElementById("viRangeMarker");
-  const rl    = document.getElementById("viRangeLow");
-  const rh    = document.getElementById("viRangeHigh");
-  const out   = document.getElementById("viRangeOut");
-  if (lo != null && hi != null && px != null && hi > lo) {
-    const raw   = ((px - lo) / (hi - lo)) * 100;
-    const below = raw < 0;
-    const above = raw > 100;
-    if (mk) {
-      mk.classList.toggle("hr-bar__marker--below", below);
-      mk.classList.toggle("hr-bar__marker--above", above);
-      mk.style.left = `${Math.max(0, Math.min(100, raw))}%`;
-      mk.title = `Today's price ${fmtPrice(px)}`;
-    }
-    if (rl) rl.textContent = `$${fmt(lo, 2)}`;
-    if (rh) rh.textContent = `$${fmt(hi, 2)}`;
-    if (out) {
-      if (below || above) {
-        const edge = below ? lo : hi;
-        const by   = edge ? Math.abs((px - edge) / edge) * 100 : null;
-        const side = below ? "below the 52-week low" : "above the 52-week high";
-        out.textContent = by != null
-          ? `Today ${fmtPrice(px)}, ${fmt(by, 1)}% ${side}.`
-          : `Today ${fmtPrice(px)}, ${side}.`;
-        out.hidden = false;
-      } else {
-        out.textContent = "";
-        out.hidden = true;
-      }
-    }
-    rWrap.hidden = false;
-  } else {
-    if (mk) {
-      mk.style.left = "0%";
-      mk.classList.remove("hr-bar__marker--below", "hr-bar__marker--above");
-    }
-    if (rl) rl.textContent = "";
-    if (rh) rh.textContent = "";
-    if (out) { out.textContent = ""; out.hidden = true; }
-    if (rWrap) rWrap.hidden = true;
-  }
-}
-
 // Renders the news chip + expandable list on the verdict card.  Called
 // from renderHeroVerdict.  Hides itself gracefully when no catalysts exist.
 function renderNewsBlock(d) {
@@ -1540,7 +1100,7 @@ function renderNewsBlock(d) {
       const cls  = score > 0 ? "news-row__score--up" : "news-row__score--down";
       scoreChip = `<span class="news-row__score ${cls}">${sign}${score.toFixed(1)}${dur ? ` · ${escHtml(dur)}` : ""}</span>`;
     }
-    const marker = isTransform ? `<span class="news-row__marker" title="Transformative catalyst, bumped Stage-1 growth">${ic("rocket")}</span>` : "";
+    const marker = isTransform ? `<span class="news-row__marker" title="Could change the company, not only the quarter">${ic("rocket")}</span>` : "";
     const ageStr = (row.age_days != null && !isNaN(row.age_days))
       ? `<span class="news-row__age">${Math.round(row.age_days)}d ago</span>`
       : "";
@@ -1555,466 +1115,23 @@ function renderNewsBlock(d) {
   };
 }
 
-// Sector-aware bear / bull case reasons.  Returns a 3-item array of
-// numbered narratives explaining what would have to happen for that
-// scenario to materialise.
-function generateScenarioReasons(which, slot, d) {
-  if (which === "base" || !slot || slot.value == null) {
-    return (d.verdict_summary || {}).reasons || [];
-  }
-  const price   = d.current_price;
-  const value   = slot.value;
-  const upside  = (value - price) / price * 100;
-  const sect    = (d.sector || "").toLowerCase();
-  const ind     = (d.industry || "").toLowerCase();
-  const isTech  = sect.includes("technology") || sect.includes("communication");
-  const isFin   = sect.includes("financial");
-  const isEnergy= sect.includes("energy");
-  const isHC    = sect.includes("healthcare");
-  const isStruct= !!d.structural_transformer;
-  const isCons  = sect.includes("consumer");
-  const isInd   = sect.includes("industrial");
-
-  const ivStr   = fmtPrice(value);
-  const upStr   = fmtPct(upside);
-
-  if (which === "bull") {
-    if (isStruct)  return [
-      `For the bull case at ${ivStr} (${upStr}), platform optionality (AI, robotics, or autonomy) materialises faster than the market expects and revenue compounds at the upper sector ceiling.`,
-      `Operating margins expand 200-500bps as platform scale kicks in; capex efficiency improves and the network effect deepens the moat.`,
-      `Multiple expansion follows execution, the market re-rates the equity to reflect the optionality value embedded in the platform business.`,
-    ];
-    if (isTech)    return [
-      `For the bull case at ${ivStr} (${upStr}), the AI tailwind compounds, cloud / software / silicon demand accelerates and operating leverage drives margins higher.`,
-      `Free cash flow conversion stays at 25%+ of revenue; capital allocation continues to favor buybacks and high-ROIC R&D.`,
-      `Multiple expansion comes from durable growth, the market keeps paying for moat-tech businesses with secular tailwinds.`,
-    ];
-    if (isFin)     return [
-      `For the bull case at ${ivStr} (${upStr}), the rate environment supports net interest margin and loan growth accelerates 8%+.`,
-      `Credit losses stay contained, capital ratios hold at regulatory comfort, and ROE expands toward sector-leading levels.`,
-      `Capital return ramps, buybacks and dividends compound book value per share faster than peers.`,
-    ];
-    if (isEnergy)  return [
-      `For the bull case at ${ivStr} (${upStr}), commodity prices hold elevated and capital discipline drives free-cash-flow yield to double-digits.`,
-      `Production stays flat-to-up while capex remains restrained, the FCF flywheel converts directly to dividends + buybacks.`,
-      `Any recession is shallow and short; demand recovery + supply constraints push margins to cycle-high levels.`,
-    ];
-    if (isHC)      return [
-      `For the bull case at ${ivStr} (${upStr}), pipeline assets reach commercial milestones and existing franchises hold pricing power.`,
-      `R&D efficiency improves and approvals/launches drive double-digit revenue growth with expanding gross margins.`,
-      `Multiple expansion follows scientific success, the market pays a premium for proven execution against unmet medical needs.`,
-    ];
-    if (isInd || isCons) return [
-      `For the bull case at ${ivStr} (${upStr}), demand stays robust through any cycle softness; pricing power offsets input-cost inflation.`,
-      `Operational efficiency gains and disciplined capital deployment expand operating margins 100-300bps.`,
-      `Capital return, buybacks, dividends, debt paydown, drives per-share intrinsic value higher faster than reported earnings.`,
-    ];
-    return [
-      `For the bull case at ${ivStr} (${upStr}), revenue grows at the top of the sector band and operating margins expand on improving mix.`,
-      `Capital allocation creates additional shareholder value via buybacks, dividend growth, or accretive M&A.`,
-      `Multiple holds or expands, the market continues to reward execution and cash-flow durability.`,
-    ];
-  }
-
-  // Bear case
-  if (isStruct)  return [
-    `For the bear case at ${ivStr} (${upStr}), the platform thesis stalls, AI / robotics / autonomy roadmap slips and capex stays elevated without payoff.`,
-    `Growth reverts toward the base business as competition catches up; the speculative premium evaporates.`,
-    `Multiple compresses as the market re-prices on actual cash flows rather than long-tail optionality.`,
-  ];
-  if (isTech)    return [
-    `For the bear case at ${ivStr} (${upStr}), AI / cloud demand normalises and growth halves as the category matures.`,
-    `Competition compresses operating margins; pricing power weakens and unit economics deteriorate.`,
-    `Multiple compresses materially, the market re-rates from "growth" to "GARP" valuation framework.`,
-  ];
-  if (isFin)     return [
-    `For the bear case at ${ivStr} (${upStr}), rates roll over and net interest margin compresses 50-100bps.`,
-    `Credit losses spike on commercial real estate or consumer lending; loan-loss provisions weigh on earnings.`,
-    `Regulatory capital requirements rise, restricting buybacks and forcing equity dilution at the wrong moment.`,
-  ];
-  if (isEnergy)  return [
-    `For the bear case at ${ivStr} (${upStr}), commodity prices fall sharply on demand softness or excess supply.`,
-    `Capex commitments stay fixed but cash flow contracts, dividends face risk and net debt creeps higher.`,
-    `Multiple compresses on cycle fears, the market discounts a longer downturn than priced today.`,
-  ];
-  if (isHC)      return [
-    `For the bear case at ${ivStr} (${upStr}), key pipeline assets fail or face surprise regulatory / pricing pressure.`,
-    `Revenue concentration creates patent-cliff risk; competition from biosimilars or generics accelerates.`,
-    `Multiple compresses as investors discount future R&D productivity and policy headwinds.`,
-  ];
-  if (isInd || isCons) return [
-    `For the bear case at ${ivStr} (${upStr}), demand softens on macro deceleration; volumes decline mid-single-digits.`,
-    `Input-cost inflation outpaces pricing power; operating margins compress 100-200bps.`,
-    `Capital return slows, buybacks pause, debt paydown takes priority, and the multiple re-rates lower.`,
-  ];
-  return [
-    `For the bear case at ${ivStr} (${upStr}), macro headwinds and competitive pressure cut revenue growth meaningfully below trend.`,
-    `Operating margins compress as fixed costs absorb a smaller revenue base; cash conversion deteriorates.`,
-    `Multiple re-rates lower as the market discounts a longer / deeper slowdown than currently priced.`,
-  ];
-}
-
-const TIER_BY_SCENARIO = {
-  bear: "tier-negative",
-  base: null,           // restore original priced_for tier
-  bull: "tier-positive",
-};
-
-function activateScenario(which) {
-  if (!_LAST_DATA) return;
-  const sc = _LAST_DATA.scenarios || {};
-  const slot = sc[which];
-  if (!slot || slot.value == null) return;
-
-  // Animate IV value
-  const ivEl = $("vIV");
-  const cur  = parseFloat(ivEl.textContent.replace(/[^0-9.-]/g,"")) || 0;
-  animateNumber(ivEl, cur, slot.value, 380, v => fmtPrice(v));
-
-  // Swap hero card tier color (red for bear, green for bull, original for base)
-  const hero = $("heroVerdict");
-  hero.classList.remove("tier-positive", "tier-info", "tier-warning", "tier-negative");
-  if (which === "base") {
-    const orig = tierClassFor((_LAST_DATA.priced_for || {}).tier || "fair_value");
-    hero.classList.add(orig);
-    // Restore tier badge color too
-    const tb = $("vTierBadge");
-    tb.classList.remove("tier-positive", "tier-info", "tier-warning", "tier-negative");
-    tb.classList.add(orig);
-  } else {
-    const cls = TIER_BY_SCENARIO[which];
-    hero.classList.add(cls);
-    const tb = $("vTierBadge");
-    tb.classList.remove("tier-positive", "tier-info", "tier-warning", "tier-negative");
-    tb.classList.add(cls);
-  }
-
-  // Update tier label
-  const tierLabelMap = { bear: "Bear case scenario", bull: "Bull case scenario" };
-  if (which === "base") {
-    $("vTierLabel").textContent = (_LAST_DATA.priced_for || {}).label || "N/A";
-  } else {
-    $("vTierLabel").textContent = tierLabelMap[which];
-  }
-
-  // Update MOS
-  if (_LAST_DATA.current_price && slot.value) {
-    const newMos = (slot.value - _LAST_DATA.current_price) / _LAST_DATA.current_price * 100;
-    $("vMosPct").textContent = fmtPct(newMos);
-    const fillEl = $("vMosFill");
-    const cap = Math.min(Math.abs(newMos), 100);
-    const widthPct = cap / 2;
-    if (newMos >= 0) {
-      fillEl.style.left = "50%"; fillEl.style.right = "auto";
-      fillEl.classList.add("positive"); fillEl.classList.remove("negative");
-    } else {
-      fillEl.style.right = "50%"; fillEl.style.left = "auto";
-      fillEl.classList.add("negative"); fillEl.classList.remove("positive");
-    }
-    fillEl.style.width = `${widthPct}%`;
-  }
-
-  // Swap reasons + verdict line
-  const reasons = generateScenarioReasons(which, slot, _LAST_DATA);
-  const reasonsHtml = reasons.map((r, i) =>
-    `<div class="reason"><span class="reason__num">${i+1}</span><span class="reason__txt">${escHtml(r)}</span></div>`
-  ).join("");
-  const reasonsEl = $("vReasons");
-  reasonsEl.style.opacity = "0";
-  setTimeout(() => {
-    reasonsEl.innerHTML = reasonsHtml;
-    reasonsEl.style.opacity = "1";
-  }, 180);
-
-  // Swap verdict line based on scenario
-  const vline = $("vVerdict");
-  if (which === "bear") {
-    vline.textContent = `What would have to be true for the bear case to play out, and how the model would re-rate from there.`;
-  } else if (which === "bull") {
-    vline.textContent = `What would have to be true for the bull case to play out, and the upside the market hasn't yet priced in.`;
-  } else {
-    vline.textContent = (_LAST_DATA.verdict_summary || {}).verdict || (_LAST_DATA.priced_for || {}).narrative || "";
-  }
-
-  activateScenarioVisual(which);
-}
-
-function activateScenarioVisual(which) {
-  document.querySelectorAll(".scenario-toggle__btn").forEach(btn => {
-    btn.classList.toggle("active", btn.dataset.sc === which);
-  });
-}
-
 /* ════════════════════════════════════════════════════════════════════════
-   Methodology explainer
-   ════════════════════════════════════════════════════════════════════════ */
-
-function fmtMethodValue(s) {
-  const v = s.value;
-  if (v == null) return NA;
-  switch (s.format) {
-    case "currency_b": return fmtBig(v);
-    case "currency":   return fmtPrice(v);
-    case "percent":    return fmt(v * 100, 1) + "%";
-    case "delta_pct":  return (v > 0 ? "+" : "") + fmt(v, 1) + "%";
-    default:           return String(v);
-  }
-}
-
-function valueClassFor(s) {
-  if (s.format === "delta_pct" && s.value > 0) return "positive";
-  if (s.format === "currency_b" && s.value < 0) return "negative";
-  if (!s.active) return "muted";
-  return "";
-}
-
-function renderMethodology(d) {
-  const steps = d.methodology_steps || [];
-  const container = $("methodSteps");
-  if (!container) return;  // Section was removed from the DOM
-  container.innerHTML = "";
-
-  if (steps.length === 0) {
-    container.innerHTML = `<div class="text-muted" style="padding: 16px 0; text-align: center;">Methodology breakdown unavailable for this stock.</div>`;
-    return;
-  }
-
-  // Render each step
-  const rows = steps.map(s => {
-    const valClass = valueClassFor(s);
-    const valStr = fmtMethodValue(s);
-    return `
-      <div class="method-step ${s.active ? '' : 'inactive'}">
-        <div class="method-step__num">${s.step}</div>
-        <div class="method-step__body">
-          <div class="method-step__label">${escHtml(s.label)}</div>
-          <div class="method-step__detail">${escHtml(s.detail || '')}</div>
-        </div>
-        <div class="method-step__value ${valClass}">${valStr}</div>
-      </div>
-    `;
-  });
-
-  // Final fair value row
-  if (d.intrinsic_value != null) {
-    rows.push(`
-      <div class="method-step final">
-        <div class="method-step__num">✓</div>
-        <div class="method-step__body">
-          <div class="method-step__label">Final fair value</div>
-          <div class="method-step__detail">After all layers applied</div>
-        </div>
-        <div class="method-step__value">${fmtPrice(d.intrinsic_value)}</div>
-      </div>
-    `);
-  }
-
-  container.innerHTML = rows.join("");
-
-  // Bind expand/collapse
-  const card = $("methodology");
-  const head = $("methodologyHead");
-  const toggleMethod = () => {
-    const isOpen = card.classList.toggle("expanded");
-    head.setAttribute("aria-expanded", isOpen ? "true" : "false");
-    if (isOpen) {
-      // Re-trigger animation by clearing and re-applying
-      container.querySelectorAll(".method-step").forEach(el => {
-        el.style.animation = "none";
-        // eslint-disable-next-line no-unused-expressions
-        el.offsetHeight;
-        el.style.animation = "";
-      });
-    }
-  };
-  head.onclick = toggleMethod;
-  head.onkeydown = (e) => {
-    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleMethod(); }
-  };
-}
-
-/* ════════════════════════════════════════════════════════════════════════
-   Scenarios
-   ════════════════════════════════════════════════════════════════════════ */
-
-function renderScenarios(d) {
-  const sc = d.scenarios || {};
-  const grid = $("scGrid");
-
-  // The backend suppresses the trio when it could not test the valuation
-  // across a range of rates. Say so rather than rendering three N/As.
-  if (sc.unavailable) {
-    grid.innerHTML =
-      `<div class="sc-empty">${escHtml(sc.reason ||
-        "VALUS is not showing a downside or upside case for this company.")}</div>`;
-    $("scWeightNote").textContent = "";
-    return;
-  }
-
-  $("scWeightNote").textContent = sc.weight_basis ? `Weights: ${sc.weight_basis}` : "";
-
-  // Sector-aware case-narratives so users understand what each scenario assumes
-  const ind = (d.industry || "").toLowerCase();
-  const sect = (d.sector || "").toLowerCase();
-  const isTech    = sect.includes("technology") || sect.includes("communication");
-  const isFin     = sect.includes("financial");
-  const isEnergy  = sect.includes("energy");
-  const isStruct  = !!d.structural_transformer;
-
-  function bullCase() {
-    if (isStruct) return "Best case: platform optionality (AI, robotics, or autonomy) materialises faster than expected and drives a re-rating. Margins expand, growth stays at sector ceiling.";
-    if (isTech)   return "Best case: AI tailwind compounds, operating leverage kicks in, growth holds at the upper band of the sector ceiling.";
-    if (isFin)    return "Best case: rate environment supports NIM, loan growth accelerates, credit losses stay contained, ROE expands.";
-    if (isEnergy) return "Best case: commodity prices hold elevated, capital discipline drives free-cash-flow yield higher, dividends and buybacks compound.";
-    return "Best case: revenue grows at the top of the sector band, margins expand, capital allocation creates additional shareholder value.";
-  }
-  function bearCase() {
-    if (isStruct) return "Worst case: platform thesis stalls, capex stays elevated without payoff, growth reverts to the base business and the premium evaporates.";
-    if (isTech)   return "Worst case: AI demand normalises, competition compresses margins, growth halves and the multiple compresses with it.";
-    if (isFin)    return "Worst case: rates roll over, credit losses spike, regulatory capital requirements rise, ROE compresses.";
-    if (isEnergy) return "Worst case: commodity prices fall sharply, capex commitments stay fixed, FCF is squeezed and dividends face risk.";
-    return "Worst case: macro headwinds, market-share losses, or margin compression cut growth meaningfully and the multiple re-rates lower.";
-  }
-  function baseCase() {
-    return "VALUS's central forecast, Stage 1 growth tapers to Stage 2, then to terminal at sector ceiling. Discounted at the model WACC.";
-  }
-
-  // When the values come off the sensitivity band they are not growth
-  // stories, they are the same forecast priced at a higher and a lower
-  // discount rate. Describing them as "AI demand normalises" would put a
-  // narrative on a number that does not contain one.
-  const fromBand = (sc.base && sc.base.basis === "sensitivity");
-  const meta = fromBand ? {
-    bear: { label: "Lower end", valClass: "negative", priorityIdx: 0,
-            case: "The same forecast, discounted at a rate one percentage point higher and with long-run growth half a point lower. Nothing about the business changes here, only the two assumptions nobody can observe." },
-    base: { label: "Fair value", valClass: "neutral",  priorityIdx: 1,
-            case: "VALUS's central estimate: Stage 1 growth tapering to Stage 2 and then to the long-run rate, discounted at the model's cost of capital." },
-    bull: { label: "Upper end", valClass: "positive", priorityIdx: 2,
-            case: "The same forecast at a discount rate one percentage point lower and long-run growth half a point higher. Again, the business is unchanged; only the assumptions move." },
-  } : {
-    bear: { label: "Bear case",  case: bearCase(), valClass: "negative", priorityIdx: 0 },
-    base: { label: "Base case",  case: baseCase(), valClass: "neutral",  priorityIdx: 1 },
-    bull: { label: "Bull case",  case: bullCase(), valClass: "positive", priorityIdx: 2 },
-  };
-
-  const cards = ["bear", "base", "bull"].map(key => {
-    const slot = sc[key] || {};
-    const v = slot.value;
-    const w = slot.weight ?? 33;
-    const upside = slot.upside;
-    const m = meta[key];
-
-    const barW = Math.min(Math.max(w, 5), 100);
-    const s1   = slot.s1   != null ? `<span><strong>g₁</strong> ${fmt(slot.s1, 1)}%</span>` : "";
-    const wacc = slot.wacc != null ? `<span><strong>WACC</strong> ${fmt(slot.wacc, 1)}%</span>` : "";
-    // On the band path the card's copy talks about long-run growth moving half
-    // a point, so show that figure too rather than making the reader take it
-    // on trust.
-    const tg   = slot.tg   != null ? `<span><strong>g∞</strong> ${fmt(slot.tg, 1)}%</span>` : "";
-
-    return `
-      <div class="sc-card ${key}">
-        <div class="sc-card__head">
-          <span class="sc-card__label">${m.label}</span>
-          <span class="sc-card__weight">${w}% weight</span>
-        </div>
-        <div class="sc-card__value ${m.valClass}">${v != null ? fmtPrice(v) : NA}</div>
-        <div class="sc-card__delta">${upside != null ? fmtPct(upside) + " vs current" : NA}</div>
-        <div class="sc-card__bar"><div class="sc-card__bar-fill" style="--bar-width: ${barW}%; width: ${barW}%;"></div></div>
-        <div class="sc-card__case">${escHtml(m.case)}</div>
-        <div class="sc-card__assumptions">${s1}${wacc}${tg}</div>
-      </div>
-    `;
-  });
-
-  grid.innerHTML = cards.join("");
-
-  // The probability-weighted figure is off the surface. It is a fourth
-  // number for the same question -- 60/20/20 across three points of one
-  // sensitivity band, which is not a probability in any sense the reader
-  // would recognise -- and it differed from fair value for reasons the page
-  // never explained. scenarios.weighted stays in the payload; nothing on the
-  // page reads it.
-}
-
-/* ════════════════════════════════════════════════════════════════════════
-   Mini stats
-   ════════════════════════════════════════════════════════════════════════ */
-
-function renderMiniStats(d) {
-  $("mMcap").textContent   = d.market_cap != null ? fmtBig(d.market_cap) : "N/A";
-  $("mPE").textContent     = d.pe_ratio != null ? fmtX(d.pe_ratio) : "N/A";
-  const dy = d.dividend_yield;
-  $("mDiv").textContent    = dy != null ? `${fmt(dy, 2)}%` : "N/A";
-  const tgt = d.target_price;
-  $("mTarget").textContent = tgt != null ? fmtPrice(tgt) : "N/A";
-
-  // Color analyst target if it differs significantly from current price
-  const tgtEl = $("mTarget");
-  tgtEl.classList.remove("positive", "negative");
-  if (tgt && d.current_price) {
-    const diff = (tgt - d.current_price) / d.current_price * 100;
-    if (diff > 10) tgtEl.classList.add("positive");
-    else if (diff < -10) tgtEl.classList.add("negative");
-  }
-}
-
-/* ════════════════════════════════════════════════════════════════════════
-   Drawer content (DCF assumptions + notes + charts + tables)
+   Notes, charts and statements
    ════════════════════════════════════════════════════════════════════════ */
 
 function renderDetailPanels(d) {
-  // The financial statements are Yahoo-sourced and slow, so they stay lazy.
-  // They used to load on first drawer open -- but that trigger has been
-  // `display:none` since the drawer was pinned open, so nothing ever opened
-  // it and the statements never loaded at all.  They now load on the first
-  // open of the Analysis tab, which is the tab that contains them.
+  // The financial statements are slow, so they load on the first open of the
+  // Company tab, which is the tab that contains them.
   _statementsLoader = () => renderFinancialsTabs(d).catch(() => {});
   _statementsLoaded = false;
 
   // ── Each renderer is wrapped so a single failure doesn't take down others
-  try {
-    const ag = $("assumptionsGrid");
-    if (ag) {
-      const rows = [
-        ["WACC",            d.wacc != null ? `${fmt(d.wacc, 1)}%` : "N/A"],
-        ["Cost of Equity",  d.cost_of_equity != null ? `${fmt(d.cost_of_equity, 1)}%` : "N/A"],
-        ["Cost of Debt",    d.cost_of_debt != null ? `${fmt(d.cost_of_debt, 1)}%` : "N/A"],
-        ["Beta",            d.beta != null ? fmt(d.beta, 2) : "N/A"],
-        ["Stage 1 growth",  d.stage1_growth != null ? `${fmt(d.stage1_growth, 1)}%` : "N/A"],
-        ["Stage 2 growth", d.stage2_growth != null ? `${fmt(d.stage2_growth, 1)}%` : "N/A"],
-        ["Terminal growth", d.terminal_growth != null ? `${fmt(d.terminal_growth, 1)}%` : "N/A"],
-        ["Tax rate",        d.tax_rate != null ? `${fmt(d.tax_rate, 1)}%` : "N/A"],
-        ["Base FCF",        d.base_fcf != null ? fmtBig(d.base_fcf) : "N/A"],
-        ["Net debt",        d.net_debt != null ? fmtBig(d.net_debt) : "N/A"],
-        ["Shares out",      d.shares_outstanding != null ? fmtBig(d.shares_outstanding).replace("$","") : "N/A"],
-        ["Years projected", d.projection_years || 10],
-      ];
-      const esc = s => String(s).replace(/"/g, "&quot;");
-      ag.innerHTML = rows.map(([l, v]) => {
-        const tip = ASSUMPTION_TIPS[l] ? ` data-tip="${esc(ASSUMPTION_TIPS[l])}"` : "";
-        return `<div class="assumption" tabindex="0"${tip}><span class="assumption__label">${l}</span><span class="assumption__value numeric">${v}</span></div>`;
-      }).join("");
-      _alignAssumptionTooltips(ag);
-      if (!ag.dataset.alignBound) {
-        window.addEventListener("resize", () => _alignAssumptionTooltips(ag));
-        ag.dataset.alignBound = "1";
-      }
-    }
-  } catch (e) { console.error("[assumptions]", e); }
-
-  try { renderComparablesCard(d); } catch (e) { console.error("[cmp]", e); }
   try { renderNotes(d); } catch (e) { console.error("[notes]", e); }
   try {
     if (d.price_history && d.price_history.length) renderPriceChart(d.price_history);
     else teardownPriceChart();
   } catch (e) { console.error("[priceChart]", e); }
-  try {
-    if (d.fcf_chart) renderDcfChart(d.fcf_chart);
-    else teardownDcfChart();
-  } catch (e) { console.error("[dcfChart]", e); }
   try { fetchAndRenderValuationHistory(d.ticker); } catch (e) { console.error("[valHist]", e); }
-  try { renderProjectionTable(d); } catch (e) { console.error("[projTable]", e); }
   // If the user is already sitting on the Analysis tab when a new ticker is
   // analysed, there is no future "first open" to hang the fetch on, so pull
   // the statements in now.
@@ -2025,75 +1142,23 @@ function renderNotes(d) {
   const list = $("notesList");
   const items = [];
 
-  // Pull all the auxiliary info into note items
-  if (d.dcf_warning) items.push({ type: "warn", text: d.dcf_warning });
-
-  // Low-confidence diagnostics, only fire when |MoS| > 100% and the
-  // backend identified a likely data-artefact culprit. Each entry maps
-  // to a plain-English explanation so the user knows whether to trust
-  // the IV or treat it as directional only.
-  if (d.low_confidence_diagnostics && d.low_confidence_diagnostics.length) {
-    const labelMap = {
-      share_class_mismatch:    "Share-Class Mismatch",
-      forward_earnings_spike:  "Forward-Earnings Spike",
-      stale_price_data:        "Stale Price Data",
-    };
-    for (const flag of d.low_confidence_diagnostics) {
-      items.push({
-        type: "risk",
-        text: `<strong>Low-confidence: ${escHtml(labelMap[flag.factor] || flag.factor)}</strong>, ${escHtml(flag.message)}`,
-      });
-    }
-  }
-  if (d.wacc_speculative_applied) {
-    items.push({
-      type: "info",
-      text: `<strong>Speculative WACC band</strong>, auto-calibrated to 20-25% because this name is pre-profit / early-stage. Capital-structure WACC understates true cost of equity for this profile.`,
-    });
-  }
-  if (d.expectation_gap) {
-    const eg = d.expectation_gap;
-    items.push({ type: "info",
-      text: `<strong>Expectation Gap (${eg.score}/10)</strong>: ${eg.primary_narrative}` });
-  }
-  if (d.fin415_used) {
-    items.push({ type: "info",
-      text: `<strong>FIN 415 FCFE Model</strong> active, Ke = ${d.fin415_ke}%, Conservative target $${d.fin415_conservative}` });
-  }
-  if (d.reality_reconciled) {
-    items.push({ type: "info",
-      text: `<strong>Reality Reconciliation</strong>: ${escHtml(d.reality_reason)}` });
-  }
-  if (d.is_cash_rich && d.cash_rich_narrative) {
-    items.push({ type: "good", text: `<strong>Cash Rich</strong>, ${escHtml(d.cash_rich_narrative)}` });
-  }
-  if (d.is_mag7) {
-    items.push({ type: "warn",
-      text: `<strong>Mag 7 Member</strong>, concentration risk: 6 of 7 Mag 7 stocks correlate with the AI productivity thesis. A 10-15% pullback could unwind multiple positions simultaneously.` });
-  }
+  // The model's own notes first, then what the figures cannot show.
+  (d.dcf_notes || []).forEach(n => items.push({ type: n.type, text: escHtml(n.text) }));
+  (d.low_confidence_diagnostics || []).forEach(f => items.push({ type: "risk", text: escHtml(f.message) }));
   if (d.debt_momentum && d.debt_momentum.classification && d.debt_momentum.classification !== "stable") {
     const dm = d.debt_momentum;
-    const colorMap = { deleveraging: "good", speculative_distress: "risk", recovery_watch: "warn", healthy_leverage: "info" };
-    items.push({ type: colorMap[dm.classification] || "info",
-      text: `<strong>${escHtml(dm.label)}</strong>, ${escHtml(dm.narrative)}` });
+    const tone = { deleveraging: "good", speculative_distress: "risk", recovery_watch: "warn", healthy_leverage: "info" };
+    items.push({ type: tone[dm.classification] || "info",
+      text: `<strong>${escHtml(dm.label)}.</strong> ${escHtml(dm.narrative)}` });
   }
-  if (d.moat_detected) {
-    items.push({ type: "good",
-      text: `<strong>${escHtml(d.moat_path)}</strong> moat detected, WACC adjustment ${d.moat_wacc_delta}pp.` });
-  }
-  if (d.structural_transformer) {
-    items.push({ type: "info",
-      text: `<strong>Structural Transformer</strong>, platform optionality (AI/robotics/autonomy) priced on top of base.` });
-  }
-  if (d.has_positive_catalyst) items.push({ type: "good", text: `<strong>Positive catalyst</strong> in recent filings.` });
-  if (d.has_material_risk)     items.push({ type: "risk", text: `<strong>Material risk</strong> in recent filings.` });
-  (d.dcf_notes || []).forEach(n => items.push(n));
+  if (d.strategic_note) items.push({ type: "info", text: escHtml(d.strategic_note) });
 
   if (items.length === 0) {
-    list.innerHTML = `<div class="text-muted" style="padding: 8px 0;">No additional notes for this stock.</div>`;
+    $("notesCard").classList.add("hidden");
     return;
   }
 
+  $("notesCard").classList.remove("hidden");
   list.innerHTML = items.map(n =>
     `<div class="note-item ${n.type || 'info'}">${n.text}</div>`
   ).join("");
@@ -2103,7 +1168,12 @@ function renderNotes(d) {
    Charts
    ════════════════════════════════════════════════════════════════════════ */
 
-let priceChartInstance, dcfChartInstance, valuationHistoryChartInstance, valuationHistoryIVChartInstance;
+if (window.Chart) {
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  Chart.defaults.font.size = 12.5;
+}
+
+let priceChartInstance, valuationHistoryChartInstance, valuationHistoryIVChartInstance;
 
 // ── Valuation History (Phase A) ──────────────────────────────────────────
 // Fetches the 5y price + point-in-time IV series from /api/valuation-history
@@ -2435,71 +1505,6 @@ function renderEarningsQualityCard(d) {
   if (insightsGrid) insightsGrid.classList.remove("hidden");
 }
 
-// ── Sanity check vs Wall Street ────────────────────────────────────────
-function renderSanityCard(d) {
-  const card = document.getElementById("sanityCard");
-  const grid = document.getElementById("verdictGrid");
-  if (!card) return;
-  const s = d.sanity_check;
-  if (!s || !s.tier) { card.hidden = true; return; }
-  document.getElementById("sanityValusIv").textContent = fmtPrice(s.valus_iv);
-  document.getElementById("sanityAnalyst").textContent = fmtPrice(s.analyst_target);
-  const gap = document.getElementById("sanityGap");
-  gap.textContent = `${s.gap_pct >= 0 ? "+" : ""}${fmt(s.gap_pct, 1)}%`;
-  gap.classList.toggle("positive", s.gap_pct >= 0);
-  gap.classList.toggle("negative", s.gap_pct < 0);
-  const tier = document.getElementById("sanityTier");
-  tier.textContent = s.label || "";
-  tier.dataset.tier = s.tier;
-  document.getElementById("sanityNarrative").textContent = s.narrative || "";
-  card.hidden = false;
-  if (grid) grid.classList.remove("hidden");
-}
-
-// ── What would flip the verdict ────────────────────────────────────────
-function renderFlipCard(d) {
-  const card = document.getElementById("flipCard");
-  const list = document.getElementById("flipList");
-  const grid = document.getElementById("verdictGrid");
-  if (!card || !list) return;
-  const f = d.what_would_flip;
-  if (!f || !Array.isArray(f.rows) || f.rows.length === 0) {
-    card.hidden = true;
-    return;
-  }
-  list.innerHTML = f.rows.map(r => {
-    const tone = r.delta_pct == null ? "neutral"
-               : r.delta_pct > 0 ? "positive" : "negative";
-    return `
-      <div class="flip-row">
-        <span class="flip-row__label">${escHtml(r.label)}</span>
-        <span class="flip-row__needs">${escHtml(r.needs)}</span>
-        <span class="flip-row__delta ${tone}">${r.delta_pct == null ? "" :
-          (r.delta_pct >= 0 ? "+" : "") + fmt(r.delta_pct, 1) + "% from here"}</span>
-      </div>
-    `;
-  }).join("");
-  card.hidden = false;
-  if (grid) grid.classList.remove("hidden");
-}
-
-// ── Reverse-DCF realism card ───────────────────────────────────────────
-function renderReverseDcfCard(d) {
-  const card = document.getElementById("reverseDcfCard");
-  const grid = document.getElementById("verdictGrid");
-  if (!card) return;
-  const r = d.reverse_dcf_realism;
-  if (!r || !r.tier) { card.hidden = true; return; }
-  document.getElementById("rdcfImplied").textContent  = `${fmt(r.implied_pct, 1)}%`;
-  document.getElementById("rdcfCeiling").textContent = `${fmt(r.sector_ceiling, 1)}%`;
-  const tier = document.getElementById("reverseDcfTier");
-  tier.textContent = r.label || "";
-  tier.dataset.tier = r.tier;
-  document.getElementById("rdcfNarrative").textContent = r.narrative || "";
-  card.hidden = false;
-  if (grid) grid.classList.remove("hidden");
-}
-
 // ── Insider activity (Form 4) ────────────────────────────────────────────
 // Async, fetches /api/insider when a ticker is analyzed. Hides card on
 // failure or no recent filings.
@@ -2618,15 +1623,9 @@ function renderValuationHistoryChart(payload) {
     return out;
   })();
 
-  // Price line color: red if currently overvalued, green if undervalued
-  const latestIv = ivPts[ivPts.length - 1]?.iv;
-  const latestPx = priceSeries[priceSeries.length - 1];
-  const overvalued = latestIv && latestPx ? latestPx > latestIv * 1.10 : false;
-  const undervalued = latestIv && latestPx ? latestPx < latestIv * 0.90 : false;
-  const priceColor = overvalued ? "#ef4444" : undervalued ? "#22c55e" : "#60a5fa";
-  const priceFill  = overvalued ? "rgba(239,68,68,0.08)"
-                   : undervalued ? "rgba(34,197,94,0.08)"
-                   : "rgba(96,165,250,0.08)";
+  // Orange is the market price everywhere on the site; ink is our estimate.
+  const priceColor = "#ff5a0a";
+  const priceFill  = "rgba(0,0,0,0)";
 
   const ctx = canvas.getContext("2d");
 
@@ -2647,9 +1646,9 @@ function renderValuationHistoryChart(payload) {
       const point = meta?.data?.[lastIdx];
       if (!point) return;
       const c = chart.ctx;
-      const text = `IV $${fmt(lastVal, 2)}`;
+      const text = `VALUS ${fmtPriceCompact(lastVal)}`;
       c.save();
-      c.font = "600 11px ui-sans-serif, system-ui, sans-serif";
+      c.font = `600 12px ${Chart.defaults.font.family}`;
       const padX = 7, padY = 3;
       const tw = c.measureText(text).width;
       const w = tw + padX * 2;
@@ -2657,10 +1656,10 @@ function renderValuationHistoryChart(payload) {
       // Clamp so the pill never paints past the right edge.
       const x = Math.min(point.x + 8, chart.chartArea.right - w);
       const y = Math.max(point.y - h / 2, chart.chartArea.top + 2);
-      c.fillStyle = "rgba(94, 234, 212, 0.18)";
-      c.strokeStyle = "rgba(94, 234, 212, 0.95)";
+      c.fillStyle = "#17191c";
+      c.strokeStyle = "#17191c";
       c.lineWidth = 1;
-      const r = 5;
+      const r = 2;
       c.beginPath();
       c.moveTo(x + r, y);
       c.lineTo(x + w - r, y);
@@ -2674,7 +1673,7 @@ function renderValuationHistoryChart(payload) {
       c.closePath();
       c.fill();
       c.stroke();
-      c.fillStyle = "#5eead4";
+      c.fillStyle = "#ffffff";
       c.textBaseline = "middle";
       c.fillText(text, x + padX, y + h / 2 + 0.5);
       c.restore();
@@ -2687,12 +1686,12 @@ function renderValuationHistoryChart(payload) {
     data: {
       labels,
       datasets: [
-        // IV, solid mint line, the primary signal of the chart. Sits on
+        // IV, solid ink line, the primary signal of the chart. Sits on
         // top of the price band so the model's number is unmissable.
         {
-          label: "Intrinsic Value (VALUS)",
+          label: "VALUS estimate",
           data: ivSmooth,
-          borderColor: "#5eead4",
+          borderColor: "#17191c",
           backgroundColor: "rgba(0,0,0,0)",
           borderWidth: 2.5,
           fill: false,
@@ -2701,15 +1700,13 @@ function renderValuationHistoryChart(payload) {
           pointHoverRadius: 5,
           order: 0,
         },
-        // Price, tinted band beneath the IV line. Color signals the
-        // current valuation state (red = overvalued, green = undervalued).
         {
           label: "Price",
           data: priceSeries,
           borderColor: priceColor,
           backgroundColor: priceFill,
           borderWidth: 2,
-          fill: "origin",
+          fill: false,
           tension: 0.25,
           pointRadius: 0,
           pointHoverRadius: 4,
@@ -2724,11 +1721,11 @@ function renderValuationHistoryChart(payload) {
       plugins: {
         legend: { display: false },
         tooltip: {
-          backgroundColor: "#11151d",
-          borderColor: "rgba(255,255,255,0.08)",
+          backgroundColor: "#17191c",
+          borderColor: "#17191c",
           borderWidth: 1,
-          titleColor: "#f5f7fa",
-          bodyColor: "#b6bdcb",
+          titleColor: "#ffffff",
+          bodyColor: "#d5d8dc",
           callbacks: {
             label: (c) => {
               const v = c.parsed.y;
@@ -2742,9 +1739,8 @@ function renderValuationHistoryChart(payload) {
               const orig = ivPts.find(p => p.date === ivPt.date);
               if (!orig) return null;
               const lines = [`As of ${orig.date}:`];
-              if (orig.cagr_at_date != null) lines.push(`Trailing 3y rev CAGR: ${fmt(orig.cagr_at_date,1)}%`);
-              if (orig.growth_used  != null) lines.push(`Growth used: ${fmt(orig.growth_used,1)}%`);
-              if (orig.fcf          != null) lines.push(`FCF: $${fmt(orig.fcf/1e9, 2)}B`);
+              if (orig.low != null && orig.high != null) lines.push(`Range: ${fmtBand(orig.low, orig.high)}`);
+              if (orig.growth_used != null) lines.push(`Growth used: ${fmt(orig.growth_used,1)}%`);
               return lines;
             },
           },
@@ -2753,66 +1749,37 @@ function renderValuationHistoryChart(payload) {
       scales: {
         x: {
           ticks: {
-            color: "#6b7382", maxRotation: 0, autoSkip: true, maxTicksLimit: 7,
+            color: "#5b6168", maxRotation: 0, autoSkip: true, maxTicksLimit: 7,
             font: { size: 11 },
             callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); },
           },
           grid:  { display: false },
         },
         y: {
-          ticks: { color: "#6b7382", callback: v => `$${fmt(v, 0)}` },
-          grid:  { color: "rgba(255,255,255,0.04)" },
+          ticks: { color: "#5b6168", callback: v => `$${fmt(v, 0)}` },
+          grid:  { color: "rgba(23,25,28,0.10)" },
           beginAtZero: false,
         },
       },
     },
   });
 
-  // ── Cyclical-pattern caveat ───────────────────────────────────────────
-  // When the deterministic IV is consistently far below price across the
-  // full 5y window, surface a banner, pure DCF systematically underestimates
-  // value for cyclicals at trough (autos, airlines, semis, materials).
+  // A price far above every past estimate is worth a sentence: either the model
+  // misses something about this company, or buyers have long paid for more.
   const caveat = document.getElementById("vhCaveat");
   const caveatTxt = document.getElementById("vhCaveatText");
-  if (caveat && caveatTxt && priceSeries.length && ivPts.length) {
-    const ivVals = ivPts.map(p => p.iv).filter(v => v > 0);
-    const pxVals = priceSeries.filter(v => v > 0);
-    if (ivVals.length && pxVals.length) {
-      const ivMedian = ivVals.slice().sort((a,b) => a - b)[Math.floor(ivVals.length / 2)];
-      const pxMedian = pxVals.slice().sort((a,b) => a - b)[Math.floor(pxVals.length / 2)];
-      const gap = pxMedian > 0 ? (pxMedian - ivMedian) / pxMedian : 0;
-      if (gap > 0.55) {
-        caveatTxt.textContent =
-          "Cyclical / inflection-point pattern detected. Pure-DCF replay underestimates value when current FCF is at a trough, the scenario analysis below captures the bull case more honestly.";
-        caveat.classList.remove("hidden");
-      } else {
-        caveat.classList.add("hidden");
-      }
-    } else {
-      caveat.classList.add("hidden");
-    }
+  if (caveat && caveatTxt) {
+    const mid = a => a.filter(v => v > 0).sort((x, y) => x - y)[Math.floor(a.filter(v => v > 0).length / 2)];
+    const ivMid = mid(ivPts.map(p => p.iv)), pxMid = mid([...priceSeries]);
+    const wide = ivMid && pxMid && (pxMid - ivMid) / pxMid > 0.55;
+    caveatTxt.textContent = wide
+      ? "The price has been more than double this estimate for most of the period. The model may be missing something about this company, or buyers have been paying for much faster growth."
+      : "";
+    caveat.classList.toggle("hidden", !wide);
   }
 
-  // Headline stats: latest IV vs latest price → over/undervalued %.
   const stats = $("vhStats");
-  if (stats) {
-    const latestIv    = ivPts[ivPts.length - 1]?.iv;
-    const latestPrice = priceSeries.length ? priceSeries[priceSeries.length - 1] : null;
-    if (latestIv && latestPrice) {
-      const diffPct = ((latestIv - latestPrice) / latestPrice) * 100;
-      const cls = diffPct >= 10 ? "vh-pill vh-pill--good"
-                : diffPct <= -10 ? "vh-pill vh-pill--bad"
-                : "vh-pill vh-pill--neutral";
-      const verdict = diffPct >= 10 ? "Undervalued"
-                    : diffPct <= -10 ? "Overvalued"
-                    : "Fair value";
-      stats.innerHTML =
-        `<span class="${cls}">${verdict} · ${diffPct >= 0 ? "+" : ""}${fmt(diffPct,1)}%</span>` +
-        `<span class="vh-stat">IV $${fmt(latestIv,2)} · Px $${fmt(latestPrice,2)}</span>`;
-    } else {
-      stats.innerHTML = "";
-    }
-  }
+  if (stats) stats.innerHTML = "";
 }
 
 // Floating tooltip, appended to body so it can escape any ancestor's
@@ -2926,8 +1893,6 @@ function renderValuationHistoryChart(payload) {
     else { openedByTouch = t; show(t); }
   });
 })();
-function _alignAssumptionTooltips() { /* legacy no-op, floating-tip handles clamping */ }
-
 let _PRICE_HISTORY_FULL = [];
 let _PRICE_RANGE = "1Y";
 
@@ -3005,12 +1970,12 @@ function _drawPriceChart() {
   for (let i = 1; i < prices.length; i++) if (prices[i] > athVal) { athVal = prices[i]; athIdx = i; }
 
   const up = prices[prices.length - 1] >= prices[0];
-  const color = up ? "#34d399" : "#f87171";
+  const color = "#17191c";
 
   // ATH highlight overlay (single visible point)
   const athPointRadius = prices.map((_, i) => i === athIdx ? 5 : 0);
-  const athPointColor  = prices.map((_, i) => i === athIdx ? "#fbbf24" : "rgba(0,0,0,0)");
-  const athPointBorder = prices.map((_, i) => i === athIdx ? "#11151d" : "rgba(0,0,0,0)");
+  const athPointColor  = prices.map((_, i) => i === athIdx ? "#ffffff" : "rgba(0,0,0,0)");
+  const athPointBorder = prices.map((_, i) => i === athIdx ? "#17191c" : "rgba(0,0,0,0)");
 
   priceChartInstance = new Chart(ctx, {
     type: "line",
@@ -3018,7 +1983,7 @@ function _drawPriceChart() {
       labels,
       datasets: [{
         data: prices, borderColor: color, borderWidth: 2,
-        backgroundColor: up ? "rgba(52,211,153,0.10)" : "rgba(248,113,113,0.10)",
+        backgroundColor: "rgba(0,0,0,0)",
         fill: true, tension: 0.25,
         pointRadius: athPointRadius,
         pointBackgroundColor: athPointColor,
@@ -3026,7 +1991,7 @@ function _drawPriceChart() {
         pointBorderWidth: 2,
         pointHoverRadius: 5,
         pointHoverBackgroundColor: color,
-        pointHoverBorderColor: "#11151d",
+        pointHoverBorderColor: "#ffffff",
         pointHoverBorderWidth: 2,
       }]
     },
@@ -3034,8 +1999,8 @@ function _drawPriceChart() {
       responsive: true, maintainAspectRatio: false,
       interaction: { mode: "index", intersect: false },
       plugins: { legend: { display: false }, tooltip: {
-        backgroundColor: "#11151d", borderColor: "rgba(255,255,255,0.08)",
-        borderWidth: 1, titleColor: "#f5f7fa", bodyColor: "#b6bdcb",
+        backgroundColor: "#17191c", borderColor: "#17191c",
+        borderWidth: 1, titleColor: "#ffffff", bodyColor: "#d5d8dc",
         padding: 10, displayColors: false,
         callbacks: {
           title: (items) => items.length ? items[0].label : "",
@@ -3046,289 +2011,20 @@ function _drawPriceChart() {
         }
       } },
       scales: {
-        x: { ticks: { color: "#6b7382", maxRotation: 0, autoSkip: true, maxTicksLimit: 6 }, grid: { display: false } },
-        y: { ticks: { color: "#6b7382", callback: v => `$${fmt(v, 0)}` }, grid: { color: "rgba(255,255,255,0.04)" } }
+        x: { ticks: { color: "#5b6168", maxRotation: 0, autoSkip: true, maxTicksLimit: 6, callback: function (v) { return fmtAxisDate(this.getLabelForValue(v)); } }, grid: { display: false } },
+        y: { ticks: { color: "#5b6168", callback: v => `$${fmt(v, 0)}` }, grid: { color: "rgba(23,25,28,0.10)" } }
       }
     }
   });
 }
 
-// Compute a 10-year projection client-side for any scenario.
-// Uses base_fcf, scenario s1 + wacc, global s2/yrs.
-// Returns values in $B to match the server-shipped base shape.
-function projectScenario(d, scenario) {
-  const sc = (d.scenarios || {})[scenario] || {};
-  const baseFcfRaw = d.base_fcf || 0;
-  if (!baseFcfRaw) return null;
-
-  const yrs = d.projection_years || 10;
-  const s1Pct   = sc.s1   != null ? sc.s1   : (d.stage1_growth || 0);
-  const waccPct = sc.wacc != null ? sc.wacc : (d.wacc || 9);
-  const s1 = s1Pct / 100;
-  const s2Pct = d.stage2_growth != null ? d.stage2_growth : Math.max(s1Pct * 0.55, 2);
-  const s2 = s2Pct / 100;
-  const wacc = waccPct / 100;
-
-  const stage1Years = Math.ceil(yrs / 2);
-  const labels = [], projected = [], discounted = [];
-  let fcf = baseFcfRaw;   // raw $ for math
-  for (let y = 1; y <= yrs; y++) {
-    const g = y <= stage1Years ? s1 : s2;
-    fcf = fcf * (1 + g);
-    const pv = fcf / Math.pow(1 + wacc, y);
-    labels.push(`Y${y}`);
-    projected.push(fcf / 1e9);    // convert to $B for display
-    discounted.push(pv / 1e9);
-  }
-  const totalFcf = projected.reduce((a, b) => a + b, 0);
-  const totalPv  = discounted.reduce((a, b) => a + b, 0);
-  return { labels, projected, discounted, s1Pct, waccPct, s2Pct, totalFcf, totalPv };
-}
-
 let _DCF_CHART_SCENARIO = "base";
-
-// Destroy-and-hide for the two result charts.  renderResults() calls these
-// whenever the new ticker has no data for a chart; without them the previous
-// company's canvas, footer (g1/WACC) and cached price history stayed visible
-// under the new company's name — analyse AAPL, then JPM, and AAPL's ten-year
-// projection sat above a table correctly reading "No projection data."
-function teardownDcfChart() {
-  if (dcfChartInstance) { try { dcfChartInstance.destroy(); } catch (e) {} dcfChartInstance = null; }
-  const f = $("dcfChartFooter"); if (f) f.innerHTML = "";
-  const c = $("dcfChartCard");   if (c) c.classList.add("hidden");
-}
 
 function teardownPriceChart() {
   if (priceChartInstance) { try { priceChartInstance.destroy(); } catch (e) {} priceChartInstance = null; }
   _PRICE_HISTORY_FULL = [];
   const s = $("priceChartStats"); if (s) s.innerHTML = "";
   const c = $("priceChartCard");  if (c) c.classList.add("hidden");
-}
-
-function renderDcfChart(fcfData) {
-  // fcfData is the server-shipped { projected: { labels, values, pvs } } for base.
-  // We override with per-scenario client-computed data when toggled.
-  const canvas = $("dcfChart");
-  if (!canvas || !_LAST_DATA) return;
-  $("dcfChartCard")?.classList.remove("hidden");
-  const ctx = canvas.getContext("2d");
-  if (dcfChartInstance) dcfChartInstance.destroy();
-
-  const which = _DCF_CHART_SCENARIO;
-  let labels, projected, discounted, footerLine;
-
-  if (which === "base" && fcfData && fcfData.projected && fcfData.projected.values) {
-    // Backend already ships these in $B, do NOT divide again.
-    labels     = fcfData.projected.labels || [];
-    projected  = (fcfData.projected.values || []).slice();
-    discounted = (fcfData.projected.pvs    || []).slice();
-    const tot = projected.reduce((a, b) => a + b, 0);
-    const pv  = discounted.reduce((a, b) => a + b, 0);
-    footerLine = `<span><strong>g₁</strong> ${fmt(_LAST_DATA.stage1_growth || 0, 1)}%</span>` +
-                 `<span><strong>WACC</strong> ${fmt(_LAST_DATA.wacc || 0, 1)}%</span>` +
-                 `<span><strong>Total FCF (10y)</strong> $${fmt(tot, 1)}B</span>` +
-                 `<span><strong>Total PV</strong> $${fmt(pv, 1)}B</span>`;
-  } else {
-    // Compute client-side for bear or bull
-    const sim = projectScenario(_LAST_DATA, which);
-    if (!sim) { teardownDcfChart(); return; }
-    labels = sim.labels;
-    projected = sim.projected;
-    discounted = sim.discounted;
-    footerLine = `<span><strong>g₁</strong> ${fmt(sim.s1Pct, 1)}%</span>` +
-                 `<span><strong>WACC</strong> ${fmt(sim.waccPct, 1)}%</span>` +
-                 `<span><strong>Total FCF (10y)</strong> $${fmt(sim.totalFcf, 1)}B</span>` +
-                 `<span><strong>Total PV</strong> $${fmt(sim.totalPv, 1)}B</span>`;
-  }
-
-  if (!labels || labels.length === 0 || projected.length === 0) { teardownDcfChart(); return; }
-
-  // Color theme per scenario
-  const themes = {
-    base: { proj: "#5eead4", projBg: "rgba(94,234,212,0.20)", disc: "#60a5fa", discBg: "rgba(96,165,250,0.20)" },
-    bull: { proj: "#34d399", projBg: "rgba(52,211,153,0.20)",  disc: "#5eead4", discBg: "rgba(94,234,212,0.20)" },
-    bear: { proj: "#f87171", projBg: "rgba(248,113,113,0.20)", disc: "#fbbf24", discBg: "rgba(251,191,36,0.20)" },
-  };
-  const t = themes[which];
-
-  $("dcfChartFooter").innerHTML = footerLine;
-
-  // ── Wire up the year scrubber ─────────────────────────────────────────
-  const slider     = $("dcfSlider");
-  const ticksEl    = $("dcfSliderTicks");
-  const yearCard   = $("dcfYearCard");
-  const dyYear     = $("dyYearN");
-  const dyFcf      = $("dyFcf");
-  const dyPv       = $("dyPv");
-  const dyGrowth   = $("dyGrowth");
-  const dyDiscNote = $("dyDiscNote");
-
-  if (slider && yearCard) {
-    slider.max = labels.length;
-    if (parseInt(slider.value, 10) > labels.length) slider.value = "1";
-
-    // Apply scenario color class
-    yearCard.classList.remove("bear", "base", "bull");
-    yearCard.classList.add(which);
-    slider.classList.remove("bear", "base", "bull");
-    slider.classList.add(which);
-
-    // Build tick labels Y1..Y10
-    if (ticksEl && ticksEl.children.length !== labels.length) {
-      ticksEl.innerHTML = labels.map((l, i) =>
-        `<span data-tick="${i+1}">${escHtml(l)}</span>`).join("");
-    }
-
-    // Compute per-year growth from successive values (or use base growth)
-    const baseFcf = (_LAST_DATA?.base_fcf || 0) / 1e9;  // base in $B
-    function growthFor(idx) {
-      if (idx === 0) {
-        const g = baseFcf > 0 ? (projected[0] - baseFcf) / baseFcf : null;
-        return g;
-      }
-      const prev = projected[idx - 1];
-      return prev > 0 ? (projected[idx] - prev) / prev : null;
-    }
-
-    function update(yearIdx) {
-      const y = yearIdx;  // 1..N
-      const i = y - 1;
-      const fcf = projected[i];
-      const pv  = discounted[i];
-      const g   = growthFor(i);
-      const wacc = (which === "base" && fcfData?.projected)
-        ? (_LAST_DATA?.wacc || 0)
-        : ((_LAST_DATA?.scenarios?.[which]?.wacc) ?? (_LAST_DATA?.wacc || 0));
-      const discFactor = wacc > 0 ? Math.pow(1 + wacc / 100, y) : 1;
-
-      dyYear.textContent = y;
-      dyFcf.textContent  = `$${fmt(fcf, 2)}B`;
-      dyPv.textContent   = `$${fmt(pv,  2)}B`;
-      dyGrowth.textContent = g != null
-        ? `${(g >= 0 ? "+" : "")}${fmt(g * 100, 1)}% growth`
-        : "N/A";
-      dyDiscNote.textContent =
-        `Discount factor: 1 / (1 + ${fmt(wacc, 1)}%)^${y} = ${fmt(1 / discFactor, 4)} · ` +
-        `Year-${y} growth applied: ${g != null ? fmt(g * 100, 1) + "%" : NA}`;
-
-      // Slider-fill % for the colored runnable track
-      const pct = ((y - 1) / Math.max(labels.length - 1, 1)) * 100;
-      slider.style.setProperty("--slider-pct", `${pct}%`);
-
-      // Highlight tick label
-      ticksEl?.querySelectorAll("span").forEach(s =>
-        s.classList.toggle("active", parseInt(s.dataset.tick, 10) === y));
-    }
-
-    // Initial render + bind input event (replaces any prior handler)
-    slider.oninput = (e) => update(parseInt(e.target.value, 10));
-    update(parseInt(slider.value, 10) || 1);
-  }
-
-  // Compute the other two scenarios as reference overlay lines so users
-  // see the bull/bear range without having to toggle.
-  const refScenarios = ["bear", "base", "bull"].filter(k => k !== which);
-  const refDatasets = refScenarios.map(k => {
-    const sim = projectScenario(_LAST_DATA, k);
-    if (!sim) return null;
-    const c = k === "bull" ? "#34d399" : k === "bear" ? "#f87171" : "#94a3b8";
-    return {
-      type: "line",
-      label: `${k === "bull" ? "▴ Bull" : k === "bear" ? "▾ Bear" : "◆ Base"} (FCF, reference)`,
-      data: sim.projected,
-      borderColor: c,
-      backgroundColor: "rgba(0,0,0,0)",
-      borderWidth: 1.5,
-      borderDash: [5, 4],
-      pointRadius: 0,
-      pointHoverRadius: 4,
-      tension: 0.25,
-      order: 0,
-    };
-  }).filter(Boolean);
-
-  dcfChartInstance = new Chart(ctx, {
-    type: "bar",
-    data: {
-      labels,
-      datasets: [
-        { label: "Projected FCF",      data: projected,
-          backgroundColor: t.projBg, borderColor: t.proj,
-          borderWidth: 1, borderRadius: 4, order: 2 },
-        { label: "Discounted FCF (PV)", data: discounted,
-          backgroundColor: t.discBg, borderColor: t.disc,
-          borderWidth: 1, borderRadius: 4, order: 2 },
-        ...refDatasets,
-      ]
-    },
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      animation: { duration: 600, easing: "easeOutQuart" },
-      plugins: {
-        legend: { labels: { color: "#b6bdcb", font: { size: 11 }, usePointStyle: true } },
-        tooltip: {
-          backgroundColor: "#11151d", borderColor: "rgba(255,255,255,0.08)",
-          borderWidth: 1, padding: 12,
-          titleColor: "#f5f7fa", bodyColor: "#b6bdcb",
-          callbacks: { label: c => `${c.dataset.label}: $${fmt(c.parsed.y, 2)}B` }
-        }
-      },
-      scales: {
-        x: { ticks: { color: "#6b7382" }, grid: { display: false } },
-        y: { ticks: { color: "#6b7382",
-                      callback: v => v >= 1000 ? `$${fmt(v/1000, 1)}T`
-                                              : v >= 1    ? `$${fmt(v, 0)}B`
-                                              : `$${fmt(v * 1000, 0)}M` },
-             grid: { color: "rgba(255,255,255,0.04)" } }
-      }
-    }
-  });
-
-  // Bind scenario toggle (idempotent, replaces existing handlers)
-  document.querySelectorAll("[data-dcf-sc]").forEach(btn => {
-    btn.onclick = () => {
-      _DCF_CHART_SCENARIO = btn.dataset.dcfSc;
-      document.querySelectorAll("[data-dcf-sc]").forEach(b =>
-        b.classList.toggle("active", b === btn)
-      );
-      renderDcfChart(_LAST_DATA?.fcf_chart);
-    };
-  });
-}
-
-/* ════════════════════════════════════════════════════════════════════════
-   Projection table
-   ════════════════════════════════════════════════════════════════════════ */
-
-function renderProjectionTable(d) {
-  const body = $("projBody");
-  const foot = $("projFoot");
-  const proj = d.projected_fcf || [];
-
-  if (proj.length === 0) {
-    body.innerHTML = `<tr><td colspan="4" class="text-muted">No projection data.</td></tr>`;
-    foot.innerHTML = "";
-    return;
-  }
-
-  body.innerHTML = proj.map(r =>
-    `<tr>
-      <td>Year ${r.year}</td>
-      <td>${fmtBig(r.fcf)}</td>
-      <td>${r.growth != null ? `${fmt(r.growth * 100, 1)}%` : ', '}</td>
-      <td>${fmtBig(r.pv)}</td>
-    </tr>`
-  ).join("");
-
-  if (d.total_pv_fcf || d.pv_terminal) {
-    foot.innerHTML = `
-      <tr><td colspan="3">PV of explicit period</td><td>${fmtBig(d.total_pv_fcf)}</td></tr>
-      <tr><td colspan="3">PV of terminal value</td><td>${fmtBig(d.pv_terminal)}</td></tr>
-      <tr><td colspan="3">Enterprise value</td><td>${fmtBig(d.enterprise_value)}</td></tr>
-      <tr><td colspan="3">Less: net debt</td><td>${fmtBig(-(d.net_debt || 0))}</td></tr>
-      <tr><td colspan="3"><strong>Equity value</strong></td><td><strong>${fmtBig(d.equity_value)}</strong></td></tr>
-    `;
-  }
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -3382,7 +2078,7 @@ async function renderFinancialsTabs(d) {
     const bodyRows = rows.map(r => {
       if (r.section) {
         // Section header row, visually distinct
-        return `<tr class="fin-section-row"><td colspan="${1 + headers.length}" style="text-align:left; padding-top: 14px; color: var(--accent); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; font-size: 11px;">${escHtml(r.label)}</td></tr>`;
+        return `<tr class="fin-section-row"><td colspan="${1 + headers.length}" style="text-align:left; padding-top: 22px; color: var(--ink-primary); font-weight: 600;">${escHtml(r.label)}</td></tr>`;
       }
       return `<tr><td style="text-align:left">${escHtml(r.label)}</td>${(r.values || []).map(v => `<td>${v == null ? NA : fmtBig(v)}</td>`).join("")}</tr>`;
     }).join("");
@@ -3508,10 +2204,11 @@ function setupCopyButton() {
     const d = _LAST_DATA;
     const summary = [
       `${d.company_name} (${d.ticker})`,
-      `Price: ${fmtPrice(d.current_price)}  ·  VALUS Fair Value: ${fmtPrice(d.intrinsic_value)}`,
-      `Margin of Safety: ${fmtPct(d.margin_of_safety)}`,
+      `Price ${fmtPrice(d.current_price)}. VALUS estimates `
+        + (d.iv_range_low != null ? `${fmtBand(d.iv_range_low, d.iv_range_high)} (middle case ${fmtPrice(d.intrinsic_value)}).` : "no value for it."),
       `Verdict: ${d.priced_for?.label || ""}`,
-      d.verdict_summary?.verdict || "",
+      ...(d.verdict_summary?.reasons || []),
+      `https://valus.info/stocks/${d.ticker}`,
     ].filter(Boolean).join("\n");
     navigator.clipboard.writeText(summary).then(() => {
       btn.classList.add("success");
@@ -4404,8 +3101,8 @@ function renderWatchlistPage() {
           ${escHtml(it.ticker)}
         </button>
         <span class="pf-item__name">${escHtml(it.name || "")}</span>
-        <span class="pf-item__price">${priceTxt}${asOf ? `<em class="pf-item__asof">${asOf}</em>` : ""}</span>
-        <span class="pf-item__price">${ivTxt}</span>
+        <span class="pf-item__price"><small data-i18n="tp.price">${t("tp.price", "Price")}</small>${priceTxt}${asOf ? `<em class="pf-item__asof">${asOf}</em>` : ""}</span>
+        <span class="pf-item__price"><small data-i18n="tp.est">${t("tp.est", "Estimate")}</small>${ivTxt}</span>
         <span class="pf-item__grade-cell">${itemGradeChip(it)}</span>
         <button class="pf-item__remove" data-wl-remove="${escHtml(it.ticker)}"
                 type="button" aria-label="Remove ${escHtml(it.ticker)}">×</button>
@@ -4554,7 +3251,7 @@ function setupAddPortfolioButton() {
     if (pfHas(t)) {
       pfRemove(t);
       btn.classList.remove("starred");
-      txt.textContent = "★ Add to Portfolio";
+      txt.textContent = "Add to Portfolio";
       return;
     }
     if (!(await requireAuthWithRedirectIntent("portfolio"))) return;
@@ -4573,7 +3270,7 @@ function setupAddPortfolioButton() {
       grade: _LAST_DATA.valus_grade?.grade || null,
     });
     btn.classList.add("starred");
-    txt.textContent = "★ In Portfolio";
+    txt.textContent = "In Portfolio";
   };
 }
 
@@ -4583,10 +3280,10 @@ function syncAddPortfolioButtonForCurrent() {
   if (!btn || !_LAST_DATA) return;
   if (pfHas(_LAST_DATA.ticker)) {
     btn.classList.add("starred");
-    txt.textContent = "★ In Portfolio";
+    txt.textContent = "In Portfolio";
   } else {
     btn.classList.remove("starred");
-    txt.textContent = "★ Add to Portfolio";
+    txt.textContent = "Add to Portfolio";
   }
 }
 
@@ -4641,8 +3338,8 @@ function closePortfolioPage() {
 }
 
 const SECTOR_PALETTE = [
-  "#5eead4", "#34d399", "#60a5fa", "#a78bfa",
-  "#fbbf24", "#f472b6", "#f87171", "#fb923c",
+  "#17191c", "#1f4fb5", "#0a7040", "#b07800",
+  "#7a3f98", "#5b8bb0", "#9a4a2f", "#8b9198",
 ];
 
 function getSectorColor(idx) { return SECTOR_PALETTE[idx % SECTOR_PALETTE.length]; }
@@ -4687,8 +3384,6 @@ function renderPortfolioPage() {
     $("pfBest").textContent = "N/A";
     // Tear down the pies so their Chart.js instances don't leak while the
     // cards are hidden (both destroyers are idempotent).
-    destroyAllocationPie();
-    destroyLynchPie();
     return;
   }
   empty.classList.add("hidden");
@@ -4702,7 +3397,7 @@ function renderPortfolioPage() {
       <div class="pf-item" data-pf-ticker="${escHtml(it.ticker)}">
         <button type="button" class="pf-item__ticker" data-pf-open="${escHtml(it.ticker)}">${escHtml(it.ticker)}</button>
         <span class="pf-item__name">${escHtml(it.name || "")}</span>
-        <span class="pf-item__price">${it.price != null ? fmtPrice(it.price) : NA}</span>
+        <span class="pf-item__price"><small data-i18n="tp.price">${t("tp.price", "Price")}</small>${it.price != null ? fmtPrice(it.price) : NA}</span>
         <span class="pf-item__grade-cell">${itemGradeChip(it)}</span>
         <button class="pf-item__remove" data-pf-remove="${escHtml(it.ticker)}" aria-label="Remove">✕</button>
       </div>
@@ -4750,112 +3445,44 @@ function renderPortfolioPage() {
   const best = items.filter(it => it.mos != null).sort((a, b) => b.mos - a.mos)[0];
   $("pfBest").textContent = best ? `${best.ticker} ${fmtPct(best.mos)}` : "N/A";
 
-  // Sector allocation, doughnut + side legend.  Same aggregation as
-  // before; just a clearer read than a horizontal stacked bar at 12
-  // holdings spread across 6+ sectors.
+  // Sector allocation, largest first.
   const bySector = {};
   items.forEach(it => {
     const s = it.sector || "Other";
     bySector[s] = (bySector[s] || 0) + 1;
   });
-  // Sort largest-first so colors line up between pie wedges (which
-  // Chart.js paints clockwise from the top) and the legend list.
   const sectors = Object.entries(bySector).sort((a, b) => b[1] - a[1]);
   const total   = items.length;
-  const card    = $("pfAllocationCard");
-  const legend  = $("pfAllocationLegend");
-  const canvas  = $("pfAllocationPie");
-  const totalEl = $("pfAllocationTotal");
+  $("pfAllocationCard")?.classList.toggle("hidden", !total);
+  $("pfAllocationLegend").innerHTML = allocRows(sectors, total);
+  renderLynchAllocation(items);   // #11: Lynch class, or verdict when Lynch is off
+}
 
-  if (!total || !sectors.length) {
-    if (card) card.classList.add("hidden");
-    destroyAllocationPie();
-    return;
-  }
-  if (card) card.classList.remove("hidden");
-
-  const colors = sectors.map((_, idx) => getSectorColor(idx));
-  if (totalEl) totalEl.innerHTML =
-    `<div class="pf-alloc-total__num">${total}</div>` +
-    `<div class="pf-alloc-total__lbl">holding${total === 1 ? "" : "s"}</div>`;
-
-  legend.innerHTML = sectors.map(([s, n], idx) => {
-    const pct = (n / total) * 100;
-    return `<span class="pf-legend-item">` +
-           `<span class="pf-legend-dot" style="background:${colors[idx]};"></span>` +
-           `<span class="pf-legend-name">${escHtml(s)}</span>` +
-           `<span class="pf-legend-meta">${n} (${pct.toFixed(0)}%)</span>` +
-           `</span>`;
+// Shares of a whole: one row per part, longest bar = largest share.
+// `color` is an optional (label) => css colour; the default is plain ink.
+function allocRows(entries, total, color) {
+  return entries.map(([label, n]) => {
+    const pct = total ? (n / total) * 100 : 0;
+    return `<div class="alloc__row"><span>${escHtml(label)}</span>` +
+           `<span>${n} (${pct.toFixed(0)}%)</span>` +
+           `<i style="--w:${pct.toFixed(1)}%;--c:${(color && color(label)) || "var(--ink-primary)"}"></i></div>`;
   }).join("");
-
-  if (canvas && typeof Chart !== "undefined") {
-    destroyAllocationPie();
-    _pfAllocPieInstance = new Chart(canvas.getContext("2d"), {
-      type: "doughnut",
-      data: {
-        labels: sectors.map(([s]) => s),
-        datasets: [{
-          data:            sectors.map(([, n]) => n),
-          backgroundColor: colors,
-          borderColor:     "#0e131c",
-          borderWidth:     2,
-          hoverOffset:     6,
-        }],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        cutout: "62%",
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            backgroundColor: "#11151d",
-            borderColor: "rgba(255,255,255,0.08)",
-            borderWidth: 1,
-            titleColor: "#f5f7fa",
-            bodyColor:  "#b6bdcb",
-            callbacks: {
-              label: (c) => {
-                const n   = c.parsed;
-                const pct = total ? (n / total * 100).toFixed(0) : "0";
-                return `${c.label}: ${n} (${pct}%)`;
-              },
-            },
-          },
-        },
-      },
-    });
-  }
-  renderLynchAllocation(items);   // #11: Peter Lynch classification pie
 }
 
-// Single instance, destroy on re-render to avoid the Chart.js
-// "Canvas is already in use" warning when the portfolio page is
-// re-entered.
-let _pfAllocPieInstance = null;
-function destroyAllocationPie() {
-  if (_pfAllocPieInstance) {
-    try { _pfAllocPieInstance.destroy(); } catch {}
-    _pfAllocPieInstance = null;
-  }
-}
-
-// #11: Peter Lynch classification allocation — same doughnut + legend style
-// as the Sector pie, aggregated by each holding's Lynch category (from the
+// #11: Peter Lynch classification allocation — same bars as the sector
+// list, aggregated by each holding's Lynch category (from the
 // AI verdict). Hidden until at least one holding is classified.
 const LYNCH_LABELS = {
   fastGrower: "Fast Growers", stalwart: "Stalwarts", slowGrower: "Slow Growers",
   cyclical: "Cyclicals", turnaround: "Turnarounds", assetPlay: "Asset Plays",
 };
-let _pfLynchPieInstance = null;
-function destroyLynchPie() {
-  if (_pfLynchPieInstance) {
-    try { _pfLynchPieInstance.destroy(); } catch {}
-    _pfLynchPieInstance = null;
-  }
-}
-// The portfolio pie groups by Lynch category when Lynch is enabled, and by
-// verdict tier when it is not -- same pie, same legend, real data either way.
+// Bar colours per verdict tier, cheapest first.
+const TIER_COLORS = {
+  deep_discount: "#0a7040", discount: "#5aa580", fair_value: "#8b9198",
+  growth: "#d3a02a", excellence: "#cc6f35", miracle: "#b8231a",
+};
+// The second list groups by Lynch category when Lynch is enabled, and by
+// verdict tier when it is not -- same list, real data either way.
 // tierLabelFor reads TIER_META, the frontend mirror of app.py's _TIER_LABELS
 // (identical strings for all six tiers), and /api/valuations already returns
 // the stable tier key on every holding, so nothing new has to be fetched.
@@ -4863,9 +3490,6 @@ function destroyLynchPie() {
 // becoming an empty panel.
 function renderLynchAllocation(items) {
   const card    = $("pfLynchCard");
-  const legend  = $("pfLynchLegend");
-  const canvas  = $("pfLynchPie");
-  const totalEl = $("pfLynchTotal");
   const byCat = {};
   let classified = 0;
   (items || []).forEach(it => {
@@ -4875,58 +3499,13 @@ function renderLynchAllocation(items) {
     byCat[label] = (byCat[label] || 0) + 1;
     classified++;
   });
-  const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
-  if (!classified || !cats.length) {
-    if (card) card.classList.add("hidden");
-    destroyLynchPie();
-    return;
-  }
-  if (card) card.classList.remove("hidden");
-  const colors = cats.map((_, idx) => getSectorColor(idx));
-  if (totalEl) totalEl.innerHTML =
-    `<div class="pf-alloc-total__num">${classified}</div>` +
-    `<div class="pf-alloc-total__lbl">classified</div>`;
-  legend.innerHTML = cats.map(([s, n], idx) => {
-    const pct = (n / classified) * 100;
-    return `<span class="pf-legend-item">` +
-           `<span class="pf-legend-dot" style="background:${colors[idx]};"></span>` +
-           `<span class="pf-legend-name">${escHtml(s)}</span>` +
-           `<span class="pf-legend-meta">${n} (${pct.toFixed(0)}%)</span>` +
-           `</span>`;
-  }).join("");
-  if (canvas && typeof Chart !== "undefined") {
-    destroyLynchPie();
-    _pfLynchPieInstance = new Chart(canvas.getContext("2d"), {
-      type: "doughnut",
-      data: {
-        labels: cats.map(([s]) => s),
-        datasets: [{
-          data:            cats.map(([, n]) => n),
-          backgroundColor: colors,
-          borderColor:     "#0e131c",
-          borderWidth:     2,
-          hoverOffset:     6,
-        }],
-      },
-      options: {
-        responsive: true, maintainAspectRatio: false, cutout: "62%",
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            backgroundColor: "#11151d", borderColor: "rgba(255,255,255,0.08)", borderWidth: 1,
-            titleColor: "#f5f7fa", bodyColor: "#b6bdcb",
-            callbacks: {
-              label: (c) => {
-                const n = c.parsed;
-                const pct = classified ? (n / classified * 100).toFixed(0) : "0";
-                return `${c.label}: ${n} (${pct}%)`;
-              },
-            },
-          },
-        },
-      },
-    });
-  }
+  // Lynch groups go largest first; verdicts run from cheap to expensive.
+  const order = Object.keys(TIER_COLORS).map(tierLabelFor);
+  const cats = Object.entries(byCat).sort((a, b) =>
+    _LYNCH_ENABLED ? b[1] - a[1] : order.indexOf(a[0]) - order.indexOf(b[0]));
+  card?.classList.toggle("hidden", !classified);
+  $("pfLynchLegend").innerHTML = allocRows(cats, classified,
+    label => Object.values(TIER_COLORS)[_LYNCH_ENABLED ? -1 : order.indexOf(label)]);
 }
 
 async function refreshPortfolioPrices() {
@@ -4938,7 +3517,7 @@ async function refreshPortfolioPrices() {
   // Don't write live values back onto a shared/read-only portfolio view.
   if (_IS_SHARED_VIEW) return;
   const refreshBtn = $("pfRefreshBtn");
-  if (refreshBtn) refreshBtn.textContent = "↻ Refreshing…";
+  if (refreshBtn) refreshBtn.textContent = "Refreshing…";
 
   try {
     // ONE batch call to the shared valuation source. Same ticker → same
@@ -4976,7 +3555,7 @@ async function refreshPortfolioPrices() {
     pfWrite(updated);
     renderPortfolioPage();
   } catch { /* keep existing snapshots on failure */ }
-  finally { if (refreshBtn) refreshBtn.textContent = "↻ Refresh prices"; }
+  finally { if (refreshBtn) refreshBtn.textContent = "Refresh prices"; }
 }
 
 function setupPortfolioPage() {
@@ -5125,30 +3704,22 @@ function switchTemplatesTab(name) {
   if (name === "investors" && !_PF_TPL_INVESTORS) {
     loadInvestorRegistry();
   }
-  // Strategy pies need a laid-out (visible) canvas to size against, so build
-  // them only once the Strategies pane is actually shown.  rAF lets the
-  // pane's layout settle after the `hidden` class is removed above.
-  if (name === "strategies") {
-    requestAnimationFrame(buildStrategyPies);
-  }
 }
 
 function renderStrategiesGrid() {
   const grid = $("pfTplStrategiesGrid");
   if (!grid || grid.dataset.rendered === "1") return;
   grid.innerHTML = PF_STRATEGIES.map(s => {
-    const legend = s.allocation.map((a, i) => {
-      const color = getSectorColor(i);
-      return `<span class="pf-tpl__legend-item"><span class="pf-tpl__legend-dot" style="background:${color};"></span>${escHtml(a.label)} · <strong>${a.pct}%</strong> <span class="pf-tpl__legend-tkr">(${escHtml(a.ticker)})</span></span>`;
-    }).join("");
+    const rows = s.allocation.map(a =>
+      `<div class="alloc__row"><span>${escHtml(a.label)} <span class="pf-tpl__legend-tkr">${escHtml(a.ticker)}</span></span>` +
+      `<span>${a.pct}%</span><i style="--w:${a.pct}%;--c:var(--ink-primary)"></i></div>`).join("");
     return `
       <div class="pf-tpl__card" data-strategy="${escHtml(s.id)}">
         <div class="pf-tpl__card-head">
           <div class="pf-tpl__card-name">${escHtml(s.name)}</div>
         </div>
         <p class="pf-tpl__card-blurb">${escHtml(s.blurb)}</p>
-        <div class="pf-tpl__pie-wrap"><canvas id="pfStratPie-${escHtml(s.id)}" aria-label="${escHtml(s.name)} allocation pie chart"></canvas></div>
-        <div class="pf-tpl__legend">${legend}</div>
+        <div class="alloc">${rows}</div>
         <button class="copy-btn pf-tpl__apply" data-apply-strategy="${escHtml(s.id)}" type="button">Apply as ETFs</button>
       </div>
     `;
@@ -5157,48 +3728,6 @@ function renderStrategiesGrid() {
     btn.onclick = () => applyStrategy(btn.dataset.applyStrategy, btn);
   });
   grid.dataset.rendered = "1";
-}
-
-// One doughnut per strategy card, same look as the portfolio sector pie.
-// Built lazily on first reveal of the Strategies tab (canvas must be visible
-// to size correctly); on re-reveal we just resize the existing instances.
-let _pfStrategyPies = [];
-function buildStrategyPies() {
-  if (typeof Chart === "undefined") return;
-  if (_pfStrategyPies.length) {
-    _pfStrategyPies.forEach(c => { try { c.resize(); } catch {} });
-    return;
-  }
-  PF_STRATEGIES.forEach(s => {
-    const canvas = document.getElementById(`pfStratPie-${s.id}`);
-    if (!canvas) return;
-    const colors = s.allocation.map((_, i) => getSectorColor(i));
-    const chart = new Chart(canvas.getContext("2d"), {
-      type: "doughnut",
-      data: {
-        labels: s.allocation.map(a => a.label),
-        datasets: [{
-          data:            s.allocation.map(a => a.pct),
-          backgroundColor: colors,
-          borderColor:     "#0e131c",
-          borderWidth:     2,
-          hoverOffset:     6,
-        }],
-      },
-      options: {
-        responsive: true, maintainAspectRatio: false, cutout: "58%",
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            backgroundColor: "#11151d", borderColor: "rgba(255,255,255,0.08)", borderWidth: 1,
-            titleColor: "#f5f7fa", bodyColor: "#b6bdcb",
-            callbacks: { label: (c) => `${c.label}: ${c.parsed}%` },
-          },
-        },
-      },
-    });
-    _pfStrategyPies.push(chart);
-  });
 }
 
 async function applyStrategy(id, btn) {
@@ -5496,20 +4025,20 @@ function setupTemplatesTabs() {
 
 // Tier metadata for the focused glossary modal, single source of truth
 const TIER_META = {
-  // No `distress` entry: _priced_for_verdict never returns it — deep_discount
-  // is an open-ended `mos >= 40` band, so nothing can land above it.
-  deep_discount: { label: "Deeply Undervalued",  mos: "MOS +40% or more",      color: "tier-positive",
-                   desc: "Significantly undervalued, strong signal if VALUS's growth assumptions hold. Worth a quality check to avoid value traps." },
-  discount:      { label: "Undervalued",         mos: "MOS +15% to +40%",      color: "tier-positive",
-                   desc: "Trading below fundamental value. Modest opportunity zone, model and analysts both see room above current price." },
-  fair_value:    { label: "Fairly Valued",       mos: "MOS −10% to +15%",      color: "tier-info",
-                   desc: "Market and VALUS aligned. The price reflects fundamentals as the model sees them, no clear edge in either direction." },
-  growth:        { label: "Modestly Overvalued", mos: "MOS −10% to −25%",      color: "tier-warning",
-                   desc: "Market is paying a growth premium, modestly overvalued by VALUS. Acceptable if you believe execution will deliver above-base growth." },
-  excellence:    { label: "Overvalued",          mos: "MOS −25% to −50%",      color: "tier-warning",
-                   desc: "Market expects flawless execution. Premium pricing requires growth, margins, and capital discipline to all work together, limited margin of error if any leg slips." },
-  miracle:       { label: "Speculative",         mos: "MOS < −50% or speculative growth", color: "tier-negative",
-                   desc: "Market is pricing in extraordinary outcomes that fewer than 1% of public companies achieve over a decade. Speculative, driven by momentum, not fundamentals." },
+  deep_discount: { label: "Deeply Undervalued",  mos: "Price below the whole range, value 40% or more above it", color: "tier-positive",
+                   desc: "Even on cautious assumptions VALUS puts it well above today's price. A gap this wide can also mean the market knows something the accounts do not show, so check the notes." },
+  discount:      { label: "Undervalued",         mos: "Price below the whole range", color: "tier-positive",
+                   desc: "Today's price is lower than VALUS's cautious case." },
+  fair_value:    { label: "Fairly Valued",       mos: "Price inside the range", color: "tier-info",
+                   desc: "Today's price is somewhere between VALUS's cautious and hopeful cases, so the model has no strong view either way." },
+  growth:        { label: "Modestly Overvalued", mos: "Price above the whole range, value up to 25% below it", color: "tier-warning",
+                   desc: "Today's price is a little higher than VALUS's hopeful case." },
+  excellence:    { label: "Overvalued",          mos: "Price above the whole range, value 25% to 50% below it", color: "tier-warning",
+                   desc: "Today's price needs clearly more than VALUS's hopeful case: faster growth, higher margins, or both." },
+  miracle:       { label: "Deeply Overvalued",   mos: "Price above the whole range, value less than half of it", color: "tier-negative",
+                   desc: "Today's price is more than double what VALUS can support. Buyers are paying for something that is not in the accounts yet." },
+  unrated:       { label: "Not valued",          mos: "No estimate", color: "tier-info",
+                   desc: "There is not enough sales or profit for the model to work with, and VALUS does not guess." },
 };
 
 function setupTierGlossary() {
@@ -5528,7 +4057,7 @@ function setupTierGlossary() {
       expandBtn.setAttribute("aria-expanded", String(next));
       fullList.classList.toggle("hidden", !next);
       expandBtn.querySelector("span").textContent =
-        next ? "Hide other tiers" : "See all 6 verdict tiers";
+        next ? "Hide the others" : "See all six verdicts";
     };
   }
 }
@@ -5554,30 +4083,27 @@ function openTierModal() {
   fullList.classList.add("hidden");
   if (expandBtn) {
     expandBtn.setAttribute("aria-expanded", "false");
-    expandBtn.querySelector("span").textContent = "See all 6 verdict tiers";
+    expandBtn.querySelector("span").textContent = "See all six verdicts";
   }
 
   const mos = _LAST_DATA.margin_of_safety;
-  const iv  = _LAST_DATA.intrinsic_value;
+  const lo  = _LAST_DATA.iv_range_low;
   const px  = _LAST_DATA.current_price;
-  const ig  = _LAST_DATA.implied_growth_pct;
-  const ceil = _LAST_DATA.sector_growth_ceiling_pct;
-  const ceilLbl = _LAST_DATA.sector_growth_ceiling_label;
 
   // Inline numbers tailored to this stock
   const numsHtml = `
     <div class="tg-current__numbers">
       <div class="tg-num">
-        <span class="tg-num__label">Margin of safety</span>
-        <span class="tg-num__value">${mos != null ? fmtPct(mos) : NA}</span>
+        <span class="tg-num__label">Value against price</span>
+        <span class="tg-num__value">${mos != null ? `${mos < 0 ? "−" : "+"}${Math.abs(Math.round(mos))}%` : NA}</span>
       </div>
       <div class="tg-num">
-        <span class="tg-num__label">Fair value</span>
-        <span class="tg-num__value">${iv != null ? fmtPrice(iv) : NA}</span>
+        <span class="tg-num__label">Range</span>
+        <span class="tg-num__value">${lo != null ? fmtBand(lo, _LAST_DATA.iv_range_high) : NA}</span>
       </div>
       <div class="tg-num">
-        <span class="tg-num__label">Sector ceiling</span>
-        <span class="tg-num__value">${ceil != null ? `${ceil}% (${escHtml(ceilLbl || "N/A")})` : NA}</span>
+        <span class="tg-num__label">Price today</span>
+        <span class="tg-num__value">${px != null ? fmtPrice(px) : NA}</span>
       </div>
     </div>
   `;
@@ -5646,245 +4172,6 @@ function setupModalDismiss() {
 // Replaces an in-JS simplified DCF that couldn't replicate the server's
 // normalized FCF base / sector overlays, so moving any slider used to
 // snap "Your IV" to a wildly different number.
-
-function updateSliderFill(slider) {
-  const min = parseFloat(slider.min);
-  const max = parseFloat(slider.max);
-  const val = parseFloat(slider.value);
-  const pct = ((val - min) / (max - min)) * 100;
-  slider.style.setProperty("--slider-pct", `${pct}%`);
-}
-
-// Token-guarded async recompute, if the user wiggles a slider faster
-// than the server responds, we throw away any reply that isn't from the
-// latest request so a slow earlier response can't overwrite a newer one.
-async function _cdServerRecompute(basis, override, price, token, applyResult) {
-  try {
-    const r = await fetch("/api/dcf/recompute", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ basis, override, price }),
-    });
-    const data = await r.json().catch(() => ({}));
-    applyResult(token, r.ok ? data : { error: data.error || "recompute_failed" });
-  } catch (e) {
-    applyResult(token, { error: "network" });
-  }
-}
-
-function setupCustomDCFSliders() {
-  const ids = ["cdS1", "cdS2", "cdWacc", "cdTg"];
-  const sliders = ids.map($).filter(Boolean);
-  if (sliders.length !== 4) return;
-
-  // "Discount rate" is this slider's label; WACC is what the model calls the
-  // same number, and that entry's copy opens "the blended discount rate VALUS
-  // uses", so it reads correctly against either name.
-  wireTipIcons([
-    ["tipCdS1",   "Stage 1 growth"],
-    ["tipCdS2",   "Stage 2 growth"],
-    ["tipCdWacc", "WACC"],
-    ["tipCdTg",   "Terminal growth"],
-  ]);
-
-  // While true, the sliders haven't been moved since the last reset.
-  // Pristine state mirrors VALUS's headline IV exactly (with the
-  // assumptions VALUS actually used pre-filled on the sliders).  When
-  // the user moves a slider, applyResult() scales the pure-DCF recompute
-  // by (valus_iv / base_iv) so movements perturb that headline anchor
-  // proportionally instead of jumping to a different baseline.
-  let pristine = true;
-  let reqToken = 0;            // increments per slider tick
-  let debounceTimer = null;
-
-  const reset = () => {
-    if (!_LAST_DATA) return;
-    const d = _LAST_DATA;
-    const basis = d.dcf_recompute_basis || null;
-    const base = (d.scenarios && d.scenarios.base) || {};
-    // Prefer the basis values (raw decimals stored as percent) so reset
-    // lands on the same assumptions the recompute endpoint will use.
-    $("cdS1").value   = basis?.base_s1   ?? base.s1   ?? d.stage1_growth   ?? 10;
-    $("cdS2").value   = basis?.base_s2   ?? d.stage2_growth   ?? 6;
-    $("cdWacc").value = basis?.base_wacc ?? base.wacc ?? d.wacc            ?? 9;
-    $("cdTg").value   = basis?.base_tg   ?? d.terminal_growth ?? 2.5;
-    sliders.forEach(updateSliderFill);
-    pristine = true;
-    reqToken += 1;             // invalidate any in-flight server reply
-    update();
-  };
-
-  const applyResult = (token, data) => {
-    if (token !== reqToken) return;          // stale response, discard
-    const yourEl  = $("cdYourIV");
-    const deltaEl = $("cdYourDelta");
-    if (!yourEl || !deltaEl) return;
-    if (data.error || data.iv == null || !isFinite(data.iv) || data.iv <= 0) {
-      yourEl.textContent = "N/A";
-      deltaEl.textContent = data.error === "network" ? "Offline" : "";
-      deltaEl.classList.remove("positive", "negative");
-      return;
-    }
-    // Scale the pure-DCF result so its baseline matches VALUS's headline
-    // fair value.  The headline includes scenario weighting, sector
-    // overlays, and the consensus anchor, none of which the pure-DCF
-    // recompute can replicate.  Without this scale, the very first
-    // slider tick would jump from VALUS's displayed IV to a different
-    // pure-DCF number, which is exactly the discontinuity users
-    // complained about.  With the scale: at base assumptions the
-    // displayed value equals VALUS, and any slider movement perturbs
-    // that anchor proportionally.
-    const d       = _LAST_DATA || {};
-    const valusIv = d.intrinsic_value;
-    const baseIv  = d.dcf_recompute_basis?.base_iv;
-    const scale   = (valusIv && baseIv && baseIv > 0) ? (valusIv / baseIv) : 1;
-    const scaledIv = data.iv * scale;
-    yourEl.textContent = fmtPrice(scaledIv);
-    // Recompute MOS against the scaled IV, the server-returned `data.mos`
-    // is based on the raw pure-DCF iv, so it'd skew the delta.
-    if (d.current_price && d.current_price > 0) {
-      const mos = (scaledIv - d.current_price) / d.current_price * 100;
-      deltaEl.textContent = `${fmtPct(mos)} vs current price`;
-      deltaEl.classList.toggle("positive", mos > 0);
-      deltaEl.classList.toggle("negative", mos < 0);
-    } else {
-      deltaEl.textContent = "";
-      deltaEl.classList.remove("positive", "negative");
-    }
-  };
-
-  const update = () => {
-    if (!_LAST_DATA) return;
-    const d = _LAST_DATA;
-    const s1   = parseFloat($("cdS1").value);
-    const s2   = parseFloat($("cdS2").value);
-    const wacc = parseFloat($("cdWacc").value);
-    const tg   = parseFloat($("cdTg").value);
-
-    $("cdS1Val").textContent   = `${fmt(s1, 1)}%`;
-    $("cdS2Val").textContent   = `${fmt(s2, 1)}%`;
-    $("cdWaccVal").textContent = `${fmt(wacc, 1)}%`;
-    $("cdTgVal").textContent   = `${fmt(tg, 1)}%`;
-
-    const valusIv = d.intrinsic_value;
-    $("cdValusIV").textContent = valusIv != null ? fmtPrice(valusIv) : "N/A";
-
-    const basis = d.dcf_recompute_basis;
-    const yourEl  = $("cdYourIV");
-    const deltaEl = $("cdYourDelta");
-
-    // No DCF basis means this ticker uses a non-DCF model (banking, biotech,
-    // FCF-negative), the slider can't produce a comparable number.
-    if (!basis) {
-      yourEl.textContent = "N/A";
-      deltaEl.textContent = "DCF not available for this ticker";
-      deltaEl.classList.remove("positive", "negative");
-      return;
-    }
-
-    // Pristine: mirror VALUS's headline fair value exactly, same number,
-    // same MOS, so the user sees "I'm starting from what VALUS thinks,
-    // with the assumptions VALUS used" before they touch anything.  Any
-    // slider tick triggers a server recompute that scales relative to
-    // this anchor (see applyResult), so first movement is smooth, not
-    // a jump.  No network hop in pristine state.
-    if (pristine) {
-      reqToken += 1;
-      const iv = valusIv;
-      if (iv != null && isFinite(iv) && iv > 0) {
-        yourEl.textContent = fmtPrice(iv);
-        const mos = d.margin_of_safety;
-        if (mos != null && isFinite(mos)) {
-          deltaEl.textContent = `${fmtPct(mos)} vs current price`;
-          deltaEl.classList.toggle("positive", mos > 0);
-          deltaEl.classList.toggle("negative", mos < 0);
-        } else if (d.current_price && d.current_price > 0) {
-          const m = (iv - d.current_price) / d.current_price * 100;
-          deltaEl.textContent = `${fmtPct(m)} vs current price`;
-          deltaEl.classList.toggle("positive", m > 0);
-          deltaEl.classList.toggle("negative", m < 0);
-        } else {
-          deltaEl.textContent = "";
-        }
-      } else {
-        yourEl.textContent = "N/A";
-        deltaEl.textContent = "";
-      }
-      return;
-    }
-
-    // Slider moved, debounce ~120ms so dragging doesn't fire a request
-    // per pointer event, then hit the server.  Token guards against
-    // out-of-order replies.
-    reqToken += 1;
-    const token = reqToken;
-    yourEl.textContent = "…";
-    deltaEl.textContent = "";
-    deltaEl.classList.remove("positive", "negative");
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      _cdServerRecompute(
-        basis,
-        { s1, s2, wacc, tg },
-        d.current_price,
-        token,
-        applyResult,
-      );
-    }, 120);
-  };
-
-  sliders.forEach(s => {
-    s.oninput = () => { pristine = false; updateSliderFill(s); update(); };
-  });
-  const resetBtn = $("cdResetBtn");
-  if (resetBtn) resetBtn.onclick = reset;
-
-  window._cdReset = reset;
-}
-
-// ── Comparables-based profitability card ──────────────────────────────
-function renderComparablesCard(d) {
-  const card = $("comparablesCard");
-  if (!card) return;
-  const cmp = d.comparables_model;
-  if (!cmp || !cmp.used) {
-    card.classList.add("hidden");
-    return;
-  }
-  card.classList.remove("hidden");
-
-  $("cmpProb").textContent = cmp.p_attain != null ? `P=${fmt(cmp.p_attain, 0)}%` : "N/A";
-  $("cmpReason").textContent = cmp.reason || "";
-
-  $("cmpAge").textContent       = cmp.age_years != null ? `${fmt(cmp.age_years, 1)} yr` : "N/A";
-  $("cmpCurMargin").textContent = cmp.current_margin != null ? `${fmt(cmp.current_margin, 1)}%` : "N/A";
-  $("cmpPeerAvg").textContent   = cmp.peer_avg_margin != null ? `${fmt(cmp.peer_avg_margin, 1)}%` : "N/A";
-  $("cmpPAttain").textContent   = cmp.p_attain != null ? `${fmt(cmp.p_attain, 0)}%` : "N/A";
-
-  const peers = cmp.peer_margins || {};
-  $("cmpPeers").innerHTML = Object.keys(peers).length === 0
-    ? `<span style="color:var(--ink-muted);font-size:12px;">no peer data</span>`
-    : Object.entries(peers).map(([t, m]) => `
-        <span class="cmp-peer">
-          <span class="cmp-peer__ticker">${escHtml(t)}</span>
-          <span class="cmp-peer__margin">${fmt(m, 1)}%</span>
-        </span>`).join("");
-
-  $("cmpFcfNow").textContent      = cmp.current_base_fcf != null ? fmtBig(cmp.current_base_fcf) : "N/A";
-  $("cmpFcfPeer").textContent     = cmp.peer_implied_fcf != null ? fmtBig(cmp.peer_implied_fcf) : "N/A";
-  $("cmpFcfWeighted").textContent = cmp.weighted_base_fcf != null ? fmtBig(cmp.weighted_base_fcf) : "N/A";
-}
-
-// ── Low confidence explainer ───────────────────────────────────────────
-function setupLowConfExplainer() {
-  // Delegated click, the chip is rendered dynamically inside the MOS pill
-  document.addEventListener("click", (e) => {
-    if (e.target.closest(".mos-confidence-chip")) {
-      $("lowConfModal").classList.remove("hidden");
-    }
-  });
-}
 
 // ── Auth state machine ─────────────────────────────────────────────────
 // _ME holds the OAuth-derived identity ({sub, name, picture, email})
@@ -6005,7 +4292,7 @@ function updateAuthControl() {
   const accessBadge = $("accessBadge");
   if (accessBadge) {
     if (_UNLIMITED_ACCESS || _IS_PLUS) {
-      accessBadge.textContent = _UNLIMITED_ACCESS ? "✦ Team" : "✦ VALUS+";
+      accessBadge.textContent = _UNLIMITED_ACCESS ? "Team" : "VALUS+";
       accessBadge.classList.remove("hidden");
     } else {
       accessBadge.classList.add("hidden");
@@ -6215,11 +4502,11 @@ function showSignInModal(intent) {
 // to CSS custom properties + utility classes.  No backend dependency.
 const SETTINGS_KEY = "valus.settings.v1";
 const ACCENT_PALETTE = {
-  mint:   { accent: "#5eead4", soft: "rgba(94,234,212,0.12)",  glow: "rgba(94,234,212,0.25)",  strong: "rgba(94,234,212,0.55)" },
-  blue:   { accent: "#60a5fa", soft: "rgba(96,165,250,0.12)",  glow: "rgba(96,165,250,0.25)",  strong: "rgba(96,165,250,0.55)" },
-  purple: { accent: "#a78bfa", soft: "rgba(167,139,250,0.12)", glow: "rgba(167,139,250,0.25)", strong: "rgba(167,139,250,0.55)" },
-  amber:  { accent: "#fbbf24", soft: "rgba(251,191,36,0.12)",  glow: "rgba(251,191,36,0.25)",  strong: "rgba(251,191,36,0.55)" },
-  rose:   { accent: "#fb7185", soft: "rgba(251,113,133,0.12)", glow: "rgba(251,113,133,0.25)", strong: "rgba(251,113,133,0.55)" },
+  mint:   { accent: "#17191c", soft: "rgba(23,25,28,0.07)",  glow: "rgba(23,25,28,0.14)",  strong: "rgba(23,25,28,0.55)" },   // ink, the default
+  blue:   { accent: "#1f4fb5", soft: "rgba(31,79,181,0.08)", glow: "rgba(31,79,181,0.22)", strong: "rgba(31,79,181,0.55)" },
+  purple: { accent: "#6a3ba8", soft: "rgba(106,59,168,0.08)", glow: "rgba(106,59,168,0.22)", strong: "rgba(106,59,168,0.55)" },
+  amber:  { accent: "#855300", soft: "rgba(133,83,0,0.09)",  glow: "rgba(133,83,0,0.24)",  strong: "rgba(133,83,0,0.55)" },
+  rose:   { accent: "#ad1f4d", soft: "rgba(173,31,77,0.08)", glow: "rgba(173,31,77,0.22)", strong: "rgba(173,31,77,0.55)" },
 };
 const SETTINGS_DEFAULTS = {
   accent: "mint", textsize: "medium", lang: "en",
@@ -6289,15 +4576,10 @@ const I18N = {
     "set.reset": "Restablecer valores",
     "set.done": "Listo",
     "modal.compare": "Comparar lado a lado",
-    "modal.grades": "Cómo funcionan las calificaciones VALUS",
     "modal.signin": "Iniciar sesión en VALUS",
     "modal.investorHub": "Centro de inversores",
     "modal.whyVerdict": "¿Por qué este veredicto?",
     "res.currentPrice": "Precio actual",
-    "res.mos": "Margen de seguridad",
-    "res.fairValue": "Valor justo",
-    "vg.sanity": "Comprobación frente a Wall Street",
-    "vg.flip": "Qué cambiaría este veredicto",
     "tab.investors": "Inversores",
     "tab.strategies": "Estrategias",
     "common.maybeLater": "Quizás más tarde",
@@ -6307,13 +4589,25 @@ const I18N = {
     "nav.backStocks": "Volver a las acciones",
     "onb.title": "¿Primera vez aquí? Léelo en 20 segundos.",
     "onb.text": "VALUS estima el <strong>valor justo</strong> de cada acción con un modelo de <strong>flujo de caja descontado (DCF)</strong> a 10 años, proyectando los flujos futuros al presente y dividiéndolos entre el número de acciones. Compáralo con el precio de mercado y obtienes un <strong>margen de seguridad</strong> (MOS). Cuanto mayor sea el descuento, mejor será la <strong>calificación A-F</strong>.",
-    "onb.gotit": "Entendido ✓",
-    "hero.title": "Busca cualquier acción.<br/>Entiende su valoración al instante.",
-    "hero.subtitle": "Modelo DCF gratuito a 10 años, estimación de valor intrínseco, margen de seguridad y un desglose transparente de cada supuesto: rigor de nivel institucional para estudiantes e inversores curiosos.",
+    "onb.gotit": "Entendido",
+    "hero.title": "¿Cuánto vale realmente esta&nbsp;acción?",
+    "hero.subtitle": "Escribe un ticker. VALUS estima un rango de valor justo a partir del flujo de caja de la empresa, lo compara con el precio de hoy y muestra cada supuesto que hay detrás.",
+    "home.compare": "Comparar dos o tres acciones",
+    "spec.name": "Empresa de ejemplo",
+    "spec.tag": "Cómo leer un resultado",
+    "spec.read": "<strong>El cristal es lo que parece valer el negocio. La línea es el precio.</strong> Aquí el precio ha caído por debajo de todo nuestro rango estimado.",
+    "lens.range": "Rango de valor justo",
+    "lens.today": "Hoy",
+    "tp.price": "Precio",
+    "tp.ticker": "Ticker",
+    "tp.company": "Empresa",
+    "tp.gap": "Diferencia",
+    "tp.est": "Estimación",
+    "tp.above": "Nuestra estimación está un {n}% por encima del precio",
     "home.topPicks": "Mejores selecciones",
     "home.topPicksSub": "VALUS cree que estas son las más infravaloradas ahora mismo",
     "home.trending": "Tendencia de hoy",
-    "search.ph": "Ticker o empresa (p. ej. AAPL, Microsoft, Berkshire)",
+    "search.ph": "Ticker o empresa, como AAPL",
     "search.analyze": "Analizar",
     "sort.ticker": "Ticker",
     "sort.mos": "MOS",
@@ -6323,14 +4617,12 @@ const I18N = {
     "pf.startAdding": "Empieza a añadir acciones",
     "wl.emptyTitle": "Aún no tienes acciones en tu lista de seguimiento",
     "wl.emptySub": "Busca cualquier ticker y pulsa \"Añadir a la lista\" para empezar a seguirlo.",
-    "compare.detail": "Elige 2 o 3 acciones. Ejecutaremos VALUS en cada una y mostraremos las diferencias en precio, valor justo, capitalización, objetivo de analistas, calidad, foso y momento. Lo mejor de cada fila se resalta.",
+    "compare.detail": "Elige 2 o 3 acciones para ver su rango de valor justo y sus cifras clave juntos. Lo mejor de cada fila va subrayado.",
     "compare.run": "Comparar",
     "compare.loading": "Ejecutando VALUS en ambas…",
     "compare.phA": "Ticker 1, p. ej. AAPL",
     "compare.phB": "Ticker 2, p. ej. MSFT",
     "compare.phC": "Ticker 3 (opcional)",
-    "grade.intro": "Cada acción recibe una sola letra A-F que compara su <strong>precio de mercado actual</strong> con el <strong>valor justo de VALUS</strong>. El porcentaje junto a la letra es el <em>margen de seguridad</em>: cuánto por debajo (positivo) o por encima (negativo) del valor justo cotiza la acción.",
-    "grade.fineprint": "La letra se deriva únicamente del modelo DCF y del precio actual. <strong>No</strong> es una señal de compra/venta; lee el veredicto completo y la metodología subyacente antes de actuar. <a href=\"/methodology\" style=\"color: var(--accent);\">Lee la metodología →</a>",
     "plus.intro": "Desbloquea el kit institucional por <strong>$2 / mes</strong>.",
     "plus.perk1": "<strong>Búsquedas ilimitadas.</strong> Sin límite diario en ningún ticker.",
     "plus.perk2": "<strong>Análisis de escenarios</strong>: valor justo ponderado bajista / base / alcista.",
@@ -6351,8 +4643,6 @@ const I18N = {
     "lb.emptyTitle": "Nadie ha enviado todavía",
     "lb.emptySub": "Sé el primero: crea una cartera y pulsa \"Enviar a la clasificación\".",
     "insight.confidence": "Confianza en esta estimación",
-    "insight.implied": "Crecimiento implícito",
-    "insight.range": "Rango de 52 semanas",
     "footer.desc": "Herramienta educativa de investigación · Datos vía Yahoo Finance · No es asesoramiento financiero",
     "footer.howItWorks": "Cómo funciona",
     "footer.methodology": "Metodología",
@@ -6368,6 +4658,44 @@ const I18N = {
     "lb.loading": "Cargando clasificación…",
     "btc.spot": "Contado · BTC/USD",
     "btc.mcap": "Capitalización",
+    "tab.valuation": "Valoración",
+    "tab.company": "Empresa",
+    "tab.news": "Noticias",
+    "sheet.title": "Lo que tienes que creer",
+    "sheet.lead": "Cuatro números deciden cuánto vale esta empresa. Cambia el que quieras.",
+    "sheet.valus": "VALUS dice que vale",
+    "sheet.low": "En el caso prudente vale",
+    "sheet.high": "En el caso optimista vale",
+    "sheet.yours": "Con tus números vale",
+    "sheet.range": "Rango",
+    "sheet.price": "Precio de hoy",
+    "case.low": "Prudente",
+    "case.high": "Optimista",
+    "case.price": "Lo que exige el precio",
+    "case.worth": "Valor por acción",
+    "case.gap": "Frente al precio de hoy",
+    "lever.cash_flow.growth": "Crecimiento de ventas",
+    "lever.cash_flow.margin": "Margen de beneficio",
+    "lever.cash_flow.discount_rate": "Tasa de descuento",
+    "lever.cash_flow.terminal_growth": "Crecimiento a largo plazo",
+    "lever.book_value.growth": "Crecimiento del valor contable",
+    "lever.book_value.margin": "Rentabilidad sobre el patrimonio",
+    "lever.book_value.discount_rate": "Tasa de descuento",
+    "lever.book_value.terminal_growth": "Crecimiento a largo plazo",
+    "tier.deep_discount.label": "Muy infravalorada",
+    "tier.discount.label": "Infravalorada",
+    "tier.fair_value.label": "Valor justo",
+    "tier.growth.label": "Algo sobrevalorada",
+    "tier.excellence.label": "Sobrevalorada",
+    "tier.miracle.label": "Muy sobrevalorada",
+    "tier.unrated.label": "Sin valorar",
+    "sums.title": "De dónde sale la cifra",
+    "sums.years": "Ver cada año",
+    "checks.title": "Qué tan sólido es",
+    "checks.other": "Lo que dicen otros",
+    "vh.title": "Lo que habría dicho antes",
+    "notes.title": "Conviene saber",
+    "footer.ai": "Usar con IA",
   },
   zh: {
     "nav.signin": "登录",
@@ -6420,15 +4748,10 @@ const I18N = {
     "set.reset": "恢复默认",
     "set.done": "完成",
     "modal.compare": "并排比较",
-    "modal.grades": "VALUS 评级如何运作",
     "modal.signin": "登录 VALUS",
     "modal.investorHub": "投资者中心",
     "modal.whyVerdict": "为何是此评级？",
     "res.currentPrice": "当前价格",
-    "res.mos": "安全边际",
-    "res.fairValue": "合理价值",
-    "vg.sanity": "对比华尔街的合理性检查",
-    "vg.flip": "什么会改变此评级",
     "tab.investors": "投资者",
     "tab.strategies": "策略",
     "common.maybeLater": "以后再说",
@@ -6438,13 +4761,25 @@ const I18N = {
     "nav.backStocks": "返回股票",
     "onb.title": "第一次来？20 秒读懂。",
     "onb.text": "VALUS 用 10 年期<strong>现金流折现（DCF）</strong>模型估算每只股票的<strong>合理价值</strong>，把未来现金折算到今天再除以股本。将其与市场价格比较，就得到<strong>安全边际</strong>（MOS）。折价越大，<strong>A-F 评级</strong>越高。",
-    "onb.gotit": "知道了 ✓",
-    "hero.title": "搜索任意股票。<br/>立即看懂它的估值。",
-    "hero.subtitle": "免费 10 年期 DCF 模型、内在价值估算、安全边际，以及对每个假设的透明拆解，为学习者与好奇的投资者提供机构级的严谨。",
+    "onb.gotit": "知道了",
+    "hero.title": "这只股票到&#8288;底值多少钱？",
+    "hero.subtitle": "输入股票代码。VALUS 会根据公司的现金流估算一个合理价值区间，与今天的价格对比，并展示背后的每一个假设。",
+    "home.compare": "对比两到三只股票",
+    "spec.name": "示例公司",
+    "spec.tag": "如何解读结果",
+    "spec.read": "<strong>玻璃区域是这家公司看起来值多少，线条是股价。</strong>在这个例子里，股价已跌到我们整个估算区间之下。",
+    "lens.range": "合理价值区间",
+    "lens.today": "今天",
+    "tp.price": "价格",
+    "tp.ticker": "代码",
+    "tp.company": "公司",
+    "tp.gap": "差距",
+    "tp.est": "估算",
+    "tp.above": "我们的估算比价格高 {n}%",
     "home.topPicks": "精选推荐",
     "home.topPicksSub": "VALUS 认为这些目前最被低估",
     "home.trending": "今日热门",
-    "search.ph": "股票代码或公司（如 AAPL、Microsoft、Berkshire）",
+    "search.ph": "股票代码或公司，如 AAPL",
     "search.analyze": "分析",
     "sort.ticker": "代码",
     "sort.mos": "安全边际",
@@ -6454,14 +4789,12 @@ const I18N = {
     "pf.startAdding": "开始添加股票",
     "wl.emptyTitle": "你的关注列表中还没有股票",
     "wl.emptySub": "搜索任意代码并点击“加入关注列表”即可开始跟踪。",
-    "compare.detail": "选择 2 到 3 只股票。我们会对每只运行 VALUS，并展示价格、合理价值、市值、分析师目标、质量、护城河与动能上的差异。每行最优者会高亮。",
+    "compare.detail": "选择 2 到 3 只股票，并排查看合理价值区间和关键数据。每行最优者带下划线。",
     "compare.run": "比较",
     "compare.loading": "正在对两者运行 VALUS…",
     "compare.phA": "代码 1，如 AAPL",
     "compare.phB": "代码 2，如 MSFT",
     "compare.phC": "代码 3（可选）",
-    "grade.intro": "每只股票获得一个 A-F 字母，用以比较其<strong>当前市场价格</strong>与 <strong>VALUS 合理价值</strong>。字母旁的百分比是<em>安全边际</em>，即股价低于（正）或高于（负）合理价值的幅度。",
-    "grade.fineprint": "该字母完全由 DCF 模型和当前价格得出。它<strong>不是</strong>买卖信号；行动前请阅读完整评级与底层方法论。<a href=\"/methodology\" style=\"color: var(--accent);\">阅读方法论 →</a>",
     "plus.intro": "以 <strong>$2 / 月</strong> 解锁机构级工具箱。",
     "plus.perk1": "<strong>无限搜索。</strong> 任何代码均无每日上限。",
     "plus.perk2": "<strong>情景分析</strong>：看跌 / 基准 / 看涨加权合理价值。",
@@ -6482,8 +4815,6 @@ const I18N = {
     "lb.emptyTitle": "还没有人提交",
     "lb.emptySub": "成为第一人：建立组合并点击“提交到排行榜”。",
     "insight.confidence": "本估值的置信度",
-    "insight.implied": "隐含增长",
-    "insight.range": "52 周区间",
     "footer.desc": "教育性研究工具 · 数据来自 Yahoo Finance · 非投资建议",
     "footer.howItWorks": "工作原理",
     "footer.methodology": "方法论",
@@ -6499,6 +4830,44 @@ const I18N = {
     "lb.loading": "正在加载排行榜…",
     "btc.spot": "现价 · BTC/USD",
     "btc.mcap": "市值",
+    "tab.valuation": "估值",
+    "tab.company": "公司",
+    "tab.news": "新闻",
+    "sheet.title": "你需要相信什么",
+    "sheet.lead": "四个数字决定这家公司值多少钱，每一个都可以改。",
+    "sheet.valus": "VALUS 认为它值",
+    "sheet.low": "在谨慎情形下它值",
+    "sheet.high": "在乐观情形下它值",
+    "sheet.yours": "按你的数字它值",
+    "sheet.range": "区间",
+    "sheet.price": "今日价格",
+    "case.low": "谨慎",
+    "case.high": "乐观",
+    "case.price": "价格所需",
+    "case.worth": "每股价值",
+    "case.gap": "与今日价格相比",
+    "lever.cash_flow.growth": "销售增长",
+    "lever.cash_flow.margin": "利润率",
+    "lever.cash_flow.discount_rate": "折现率",
+    "lever.cash_flow.terminal_growth": "长期增长",
+    "lever.book_value.growth": "账面价值增长",
+    "lever.book_value.margin": "净资产收益率",
+    "lever.book_value.discount_rate": "折现率",
+    "lever.book_value.terminal_growth": "长期增长",
+    "tier.deep_discount.label": "严重低估",
+    "tier.discount.label": "低估",
+    "tier.fair_value.label": "估值合理",
+    "tier.growth.label": "略微高估",
+    "tier.excellence.label": "高估",
+    "tier.miracle.label": "严重高估",
+    "tier.unrated.label": "未估值",
+    "sums.title": "如何得出",
+    "sums.years": "查看每一年",
+    "checks.title": "估算有多可靠",
+    "checks.other": "其他人的看法",
+    "vh.title": "过去会给出的估值",
+    "notes.title": "值得了解",
+    "footer.ai": "配合 AI 使用",
   },
 };
 const _i18nOrig = new WeakMap();   // captured English source, for round-tripping back to en
@@ -6520,6 +4889,13 @@ function applyI18n(lang) {
     if (!_i18nOrig.has(el)) _i18nOrig.set(el, el.innerHTML);
     el.innerHTML = (dict && dict[el.dataset.i18nHtml]) || _i18nOrig.get(el);
   });
+  // The example chart is drawn, not written, so its words are handed over.
+  const specimen = $("specimenLens");
+  if (specimen) {
+    specimen.dataset.worth = (dict && dict["lens.range"]) || "Fair value range";
+    specimen.dataset.today = (dict && dict["lens.today"]) || "Today";
+    window.ValusGlass?.specimen();
+  }
 }
 // Translate a dynamic string from JS-generated markup; falls back to English.
 function t(key, fallback) {
@@ -6790,27 +5166,25 @@ function setupCompareModal() {
     return `$${fmt(v, 0)}`;
   }
 
-  // Per-ticker rows.  Order is high-signal → low-signal so the most
-  // important deltas (fair value, MOS, market cap, analyst target) sit
-  // at the top of the table.
+  // Best first. Only rows where more really is better (or worse) mark a winner:
+  // a share price or a price target says nothing until it is set against
+  // the other, which is what "Value against price" is for.
+  const pctOr = nd => v => v != null ? `${fmt(v, nd)}%` : "N/A";
   const COMPARE_FIELDS = [
-    ["price",          "Price",           v => v != null ? fmtPrice(v) : "N/A", "higher_better:false"],
-    ["iv",             "VALUS fair value",v => v != null ? fmtPrice(v) : "N/A", "higher_better:true"],
-    ["mos",            "Margin of safety",v => v != null ? fmtPct(v)  : "N/A",  "higher_better:true"],
-    ["tier_label",     "Verdict",         v => v || "N/A",                       "neutral"],
-    ["valus_grade",    "VALUS grade",     v => v ? renderGradeBadge(v, {showLabel:false}) : "N/A", "neutral"],
-    ["market_cap",     "Market cap",      fmtMktCap,                           "neutral"],
-    ["analyst_target", "Analyst target",  v => v != null ? fmtPrice(v) : "N/A", "higher_better:true"],
-    ["quality_score",  "Quality (0-100)", v => v && v.score != null ? `${v.score} (${v.grade})` : "N/A", "higher_better:true_quality"],
-    ["roe",            "ROE",             v => v != null ? `${fmt(v, 1)}%` : "N/A", "higher_better:true"],
-    ["rev_growth",     "Revenue growth",  v => v != null ? `${fmt(v, 1)}%` : "N/A", "higher_better:true"],
-    ["forward_pe",     "Forward P/E",     v => v != null ? `${fmt(v, 1)}×` : "N/A", "higher_better:false"],
-    ["peg",            "PEG ratio",       v => v != null ? `${fmt(v, 2)}×` : "N/A", "higher_better:false"],
-    ["dividend_yield", "Dividend yield",  v => v != null ? `${fmt(v, 2)}%` : "N/A", "higher_better:true"],
-    ["fcf_yield",      "FCF yield",       v => v != null ? `${fmt(v, 2)}%` : "N/A", "higher_better:true"],
-    ["wacc",           "Discount (WACC)", v => v != null ? `${fmt(v, 2)}%` : "N/A", "higher_better:false"],
-    ["implied_growth", "Market-implied growth", v => v != null ? `${fmt(v, 1)}%` : "N/A", "neutral"],
-    ["iv_confidence",  "DCF confidence",  v => v || "N/A", "neutral"],
+    ["price",          "Price today",         v => v != null ? fmtPrice(v) : "N/A", "neutral"],
+    ["range",          "Fair value range",    v => v || "Not valued",               "neutral"],
+    ["mos",            "Value against price", v => v != null ? fmtPct(v) : "N/A",   "higher_better:true"],
+    ["tier_label",     "Verdict",             v => v || "N/A",                      "neutral"],
+    ["iv_confidence",  "Confidence",          v => CONF_WORD[v] || "N/A",           "neutral"],
+    ["implied_growth", "Growth the price needs", pctOr(1),                          "neutral"],
+    ["rev_growth",     "Sales growth, last year", pctOr(1),                         "higher_better:true"],
+    ["roe",            "Return on equity",    pctOr(1),                             "higher_better:true"],
+    ["quality_score",  "Quality, out of 100", v => v && v.score != null ? `${v.score}` : "N/A", "higher_better:true_quality"],
+    ["fcf_yield",      "Free cash flow yield", pctOr(2),                            "higher_better:true"],
+    ["forward_pe",     "Price to next year's earnings", v => v != null ? `${fmt(v, 1)}×` : "N/A", "higher_better:false"],
+    ["dividend_yield", "Dividend yield",      pctOr(2),                             "higher_better:true"],
+    ["market_cap",     "Market value",        fmtMktCap,                            "neutral"],
+    ["analyst_target", "Analysts' average target", v => v != null ? fmtPrice(v) : "N/A", "neutral"],
   ];
 
   // For an N-ticker row of values, return a Set of column indices that
@@ -6885,7 +5259,9 @@ function setupCompareModal() {
       const head = `<thead><tr><th></th>${headerCells}</tr></thead>`;
 
       const rows = COMPARE_FIELDS.map(([key, label, fmtFn, hint]) => {
-        const values = datas.map(d => d[key]);
+        const values = datas.map(d => key !== "range" ? d[key]
+          : d.iv_range_low != null ? fmtBand(d.iv_range_low, d.iv_range_high) : null);
+        if (key !== "range" && values.every(v => v == null)) return "";
         let winners = new Set();
         if (hint === "higher_better:true" || hint === "higher_better:false") {
           winners = _bestIndices(values, hint);
@@ -6958,7 +5334,7 @@ function setupAuthControl() {
   };
   if (aboutBtn) aboutBtn.onclick = () => {
     if (menu) menu.classList.add("hidden");
-    window.location.href = "/docs";
+    window.location.href = "/how-it-works";
   };
   const privacyBtn = $("authPrivacyBtn");
   if (privacyBtn) privacyBtn.onclick = () => {
@@ -7171,7 +5547,7 @@ function setupSubmitToLeaderboard() {
   publishBtn.onclick = async () => {
     const items = pfRead();
     if (items.length === 0) {
-      publishBtn.textContent = t("pf.addFirst", "Add stocks first") + " ★";
+      publishBtn.textContent = t("pf.addFirst", "Add stocks first");
       setTimeout(() => { publishBtn.innerHTML = ic("trophy") + " " + escHtml(t("pf.publish", "Publish")); }, 1500);
       return;
     }
@@ -7474,19 +5850,27 @@ function renderHomepageTopPicks(items) {
     .slice(0, 5);
   if (picks.length < 3) { root.classList.add("hidden"); return; }
   root.classList.remove("hidden");
-  row.innerHTML = picks.map(it => {
-    const g = mosToGrade(it.mos);
-    const sign = it.mos >= 0 ? "+" : "";
-    const pct  = `${sign}${fmt(it.mos, 1)}%`;
+  const label = (key, en) => `<span data-i18n="${key}">${t(key, en)}</span>`;
+  row.innerHTML = `
+    <div class="home-toppick home-toppick--head" aria-hidden="true">
+      ${label("tp.ticker", "Ticker")}${label("tp.company", "Company")}
+      <span class="home-toppick__price" data-i18n="tp.price">${t("tp.price", "Price")}</span>
+      <span></span>
+      <span class="home-toppick__est" data-i18n="tp.est">${t("tp.est", "Estimate")}</span>
+      <span class="home-toppick__gap" data-i18n="tp.gap">${t("tp.gap", "Gap")}</span>
+    </div>` + picks.map(it => {
+    // The bar is the estimate; the ink is how much of it the price covers.
+    // mos is the gap as a share of the price.
+    const covered = it.iv > 0 && it.price > 0 ? Math.min(100, it.price / it.iv * 100) : null;
+    const above = t("tp.above", "Our estimate is {n}% above the price").replace("{n}", fmt(it.mos, 0));
     return `
-      <button class="home-toppick" type="button" data-home-pick="${escHtml(it.ticker)}"
-              title="VALUS grade ${g} · ${pct}">
-        <span class="valus-grade is-static" data-grade="${g}">
-          <span class="valus-grade__letter">${g}</span>
-          <span class="valus-grade__label">${pct}</span>
-        </span>
+      <button class="home-toppick" type="button" data-home-pick="${escHtml(it.ticker)}" title="${escHtml(above)}">
         <span class="home-toppick__ticker">${escHtml(it.ticker)}</span>
         <span class="home-toppick__name">${escHtml(it.name || "")}</span>
+        <span class="home-toppick__price">${covered == null ? "" : `<small data-i18n="tp.price">${t("tp.price", "Price")}</small>${fmtPrice(it.price)}`}</span>
+        <span class="home-toppick__bar" aria-hidden="true"${covered == null ? " hidden" : ""}><i style="--w:${fmt(covered || 0, 1)}%"></i></span>
+        <span class="home-toppick__est">${covered == null ? "" : `<small data-i18n="tp.est">${t("tp.est", "Estimate")}</small>${fmtPrice(it.iv)}`}</span>
+        <span class="home-toppick__gap">+${fmt(it.mos, 0)}%</span>
       </button>`;
   }).join("");
   row.querySelectorAll("[data-home-pick]").forEach(btn => {
@@ -7534,35 +5918,8 @@ async function refreshAnalyzeTick(ticker) {
     // periodic update should be subtle, not draw the eye every tick.
     const priceEl = document.getElementById("vPrice");
     if (priceEl) priceEl.textContent = fmtPrice(q.price);
-    const pctEl = document.getElementById("vMosPct");
-    if (pctEl && !_LAST_DATA.extreme_mos_flag) {
-      // Mirror renderHeroVerdict: low/medium-confidence IVs keep their chip
-      // (don't let the tick silently strip the data-provenance warning), and
-      // the sign-colour classes follow the live MOS across a zero-crossing.
-      if (_LAST_DATA.iv_confidence === "low" || _LAST_DATA.iv_confidence === "medium") {
-        const conf = _LAST_DATA.iv_confidence === "low" ? "Low Conf" : "Medium";
-        const tip  = _LAST_DATA.iv_source_label
-          ? `Source: ${_LAST_DATA.iv_source_label}. DCF was unavailable or low-confidence, IV anchored to a fallback method.`
-          : "IV from a fallback method (multiples, analyst target, distressed P/B, etc.).";
-        pctEl.innerHTML = `${fmtPct(newMos)}<span class="mos-confidence-chip" title="${escHtml(tip)}">${conf}</span>`;
-      } else {
-        pctEl.textContent = fmtPct(newMos);
-      }
-      pctEl.classList.toggle("mos-pct--up", newMos > 0);
-      pctEl.classList.toggle("mos-pct--down", newMos < 0);
-    }
-    const fillEl = document.getElementById("vMosFill");
-    if (fillEl) {
-      const cap = Math.min(Math.abs(newMos), 100);
-      fillEl.style.width = `${cap / 2}%`;
-      if (newMos >= 0) {
-        fillEl.style.left = "50%"; fillEl.style.right = "auto";
-        fillEl.classList.add("positive"); fillEl.classList.remove("negative");
-      } else {
-        fillEl.style.right = "50%"; fillEl.style.left = "auto";
-        fillEl.classList.add("negative"); fillEl.classList.remove("positive");
-      }
-    }
+    renderPriceLens(_LAST_DATA);
+    window.ValusModel.refresh();
   } catch { /* silent, next tick retries */ }
 }
 
@@ -7624,7 +5981,7 @@ function renderSharedList(items) {
       <div class="pf-item" data-pf-ticker="${escHtml(it.ticker)}">
         <button type="button" class="pf-item__ticker" data-pf-open="${escHtml(it.ticker)}">${escHtml(it.ticker)}</button>
         <span class="pf-item__name">${escHtml(it.name || "")}</span>
-        <span class="pf-item__price">${it.price != null ? fmtPrice(it.price) : NA}</span>
+        <span class="pf-item__price"><small data-i18n="tp.price">${t("tp.price", "Price")}</small>${it.price != null ? fmtPrice(it.price) : NA}</span>
         <span class="pf-item__mos ${mosClass}">${it.mos != null ? fmtPct(it.mos) : NA}</span>
       </div>
     `;
@@ -7664,8 +6021,8 @@ function setupSharePortfolio() {
   shareBtn.onclick = () => {
     const items = pfRead();
     if (items.length === 0) {
-      shareBtn.textContent = t("pf.addFirst", "Add stocks first") + " ★";
-      setTimeout(() => { shareBtn.textContent = "↗ " + t("pf.share", "Share"); }, 1500);
+      shareBtn.textContent = t("pf.addFirst", "Add stocks first");
+      setTimeout(() => { shareBtn.textContent = t("pf.share", "Share"); }, 1500);
       return;
     }
     const tickers = items.map(it => it.ticker).join(",");
@@ -7675,7 +6032,7 @@ function setupSharePortfolio() {
       shareBtn.textContent = "✓ " + t("pf.linkCopied", "Link copied");
       setTimeout(() => {
         shareBtn.classList.remove("starred");
-        shareBtn.textContent = "↗ " + t("pf.share", "Share");
+        shareBtn.textContent = t("pf.share", "Share");
       }, 1800);
     });
   };
@@ -7829,9 +6186,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupTierGlossary();
   setupModalDismiss();
   setupOnboardingCallout();
-  setupCustomDCFSliders();
   setupSharePortfolio();
-  setupLowConfExplainer();
   setupSubmitToLeaderboard();
   setupLeaderboard();
   setupAuthControl();

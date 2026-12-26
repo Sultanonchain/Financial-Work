@@ -93,7 +93,15 @@ fake = {
 src = open("app.py").read()
 check('app.py exposes "valus_grade" in compare _thin',
       '"valus_grade":     d.get("valus_grade")' in src)
-check('analyze response sets valus_grade', '"valus_grade":' in src and 'compute_valus_grade(margin_of_safety)' in src)
+check('analyze response sets valus_grade', '"valus_grade":             _grade_for(priced_for, margin_of_safety)' in src)
+
+# The grade must agree with the verdict on the same page.
+section("The grade agrees with the verdict")
+check("a price inside the range is a C, even 25% from the middle",
+      a._grade_for({"tier": "fair_value"}, -25.0)["grade"] == "C")
+check("undervalued is never a C", a._grade_for({"tier": "discount"}, 6.0)["grade"] in "AB")
+check("overvalued is never a C", a._grade_for({"tier": "growth"}, -6.0)["grade"] in "DF")
+check("no estimate, no grade", a._grade_for({"tier": "unrated"}, None) is None)
 # The grade used to be post-processed by _reconcile_grade_with_tier, which
 # promoted a D or an F to a B whenever the strategic_discount tier override
 # had fired. Both the override and the reconciler are gone, so the letter
