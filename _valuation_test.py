@@ -98,6 +98,40 @@ for n, r in GOOD.items():
     got = V.run(r["facts"], {**r["assumptions"], "growth": ig})["value"]
     check(n, abs(got - FIRMS[n]["price"]) < 0.01, f'{got:.4f} against {FIRMS[n]["price"]}')
 
+for n, r in GOOD.items():
+    need = r["price_needs"]
+    if need is None:
+        continue
+    got = V.run(r["facts"], need["assumptions"])["value"]
+    check(f"{n}: the sanity check gives the price", abs(got - FIRMS[n]["price"]) < 0.01, f'{got:.4f} against {FIRMS[n]["price"]}')
+    check(f"{n}: it only moves what it says it moves",
+          {k for k in V.LEVERS if abs(need["assumptions"][k] - r["assumptions"][k]) > 1e-9} <= set(need["moved"]))
+
+section("A hyped price gets a sanity check, not a shrug")
+# Tesla's filed figures, late 2026: a carmaker's accounts and a very different price.
+TESLA = dict(price=393.52, shares=3.95 * B, sector="Consumer Cyclical", industry="Auto Manufacturers",
+             revenue=103.57 * B, revenue_history=[x * B for x in (94.83, 97.69, 96.77, 81.46, 53.82, 31.54)],
+             revenue_growth=0.0, analyst_revenue_growth=[.13, .142], operating_margin=.0335,
+             margin_history=[.0459, .0724, .0919, .1676], free_cash_flow=3.3 * B, cash=45.4 * B, debt=15 * B,
+             book_equity=85 * B, goodwill=.25 * B, interest_expense=.34 * B, tax_rate=.25, beta=1.71,
+             risk_free=.0503, market_cap=393.52 * 3.95 * B)
+t = V.value_company(TESLA)
+check("the estimate itself has not moved", 20 < t["low"] < t["value"] < t["high"] < 47, f'{t["low"]} {t["high"]}')
+check("confidence is low", t["confidence"] == "low", t["confidence"])
+check("and it says why", len(t["confidence_reasons"]) >= 3 and "long way" in t["confidence_reasons"][0], str(t["confidence_reasons"]))
+check("no growth rate alone explains the price", t["implied_growth"] is None)
+check("growth and a great margin together do", t["price_needs"]["moved"] == ["growth", "margin"]
+      and abs(V.run(t["facts"], t["price_needs"]["assumptions"])["value"] - TESLA["price"]) < 0.01, str(t["price_needs"]))
+check("sales in year ten are the model's own", abs(t["price_needs"]["sales_year_ten_needed"]
+      - V.run(t["facts"], t["price_needs"]["assumptions"])["years"][-1]["sales"]) < 1)
+check("a price nothing can explain gets no made-up answer",
+      V.value_company({**TESLA, "price": 90000.0, "market_cap": 90000.0 * 3.95 * B})["price_needs"] is None)
+check("a steady company keeps its marks", GOOD["steady"]["confidence"] == "high", GOOD["steady"]["confidence"])
+almost = V.value_company(firm(price=GOOD["steady"]["value"] * 3))
+check("a dear price alone does not make a steady company low", almost["confidence"] == "moderate", almost["confidence"])
+slim = V.price_needs(GOOD["thin"]["facts"], GOOD["thin"]["assumptions"], GOOD["thin"]["value"] * 1.5)
+check("growth is tried before margins", slim["moved"] == ["growth"], str(slim["moved"]))
+
 section("Your own assumptions")
 mine = V.value_company(FIRMS["steady"], {"growth": .02})
 check("a lower growth rate lowers the value", mine["value"] < GOOD["steady"]["value"])
@@ -166,6 +200,15 @@ check("old links still work", ov({"growth1": "12", "terminal": "2.5"}) == {"grow
 check("nonsense is ignored", not ov({"growth": "abc", "margin": "", "discount_rate": "nan"}))
 low = A._verdict_for(20, 15, 25, 100, confidence="low")["tier"]
 check("low confidence never says deeply", low == "excellence" and A._verdict_for(20, 15, 25, 100)["tier"] == "miracle")
+check("Tesla's verdict follows its confidence", A._verdict_for(t["value"], t["low"], t["high"], TESLA["price"], confidence=t["confidence"])["tier"] == "excellence")
+page = A._model_payload(t)
+check("the page gets the same numbers", page["price_needs"]["text"].count("30.0%") == 1 and page["price_needs"]["moved"] == ["growth", "margin"], str(page["price_needs"]))
+check("the sliders can reach what the price needs", all(l["min"] <= page["price_needs"]["assumptions"][l["key"]] <= l["max"] for l in page["levers"]))
+check("what is not counted is only said above the range", "robotaxis" in (A._not_counted("TSLA", 393, 45, "low") or "")
+      and "new products" in (A._not_counted("ABC", 90, 45, "low") or "") and A._not_counted("TSLA", 40, 45, "low") is None
+      and A._not_counted("ABC", 90, 45, "high") is None)
+shrink = A._price_needs_text(V.value_company(firm(price=GOOD["steady"]["value"] * .6)))
+check("a cheap price is put in plain words", "even if sales shrink" in shrink and "-" not in shrink, shrink)
 check("no value, no verdict", A._verdict_for(None, None, None, 100, "Reason.")["tier"] == "unrated")
 
 print("\n" + ("ALL PASSED" if not FAILED else f"{len(FAILED)} FAILED: " + ", ".join(FAILED)))

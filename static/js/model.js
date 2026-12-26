@@ -102,6 +102,7 @@
   function caseOf(which) {
     if (which === "base") return Object.assign({}, S.base);
     if (which === "price") {
+      if (S.model.price_needs) return fromPct(S.model.price_needs.assumptions);
       return S.model.implied_growth_pct == null ? null
         : Object.assign({}, S.base, { growth: S.model.implied_growth_pct / 100 });
     }
@@ -120,7 +121,7 @@
     }
     S = null;
     renderChecks(d, ready);
-    if (!ready) return;
+    if (!ready) { id("sanity").classList.add("hidden"); return; }
     var basis = d.dcf_recompute_basis;
     S = { d: d, model: d.model, facts: basis.facts, base: fromPct(basis.base), now: fromPct(basis.base) };
     renderLevers();
@@ -129,6 +130,7 @@
       b.onclick = function () { start(b.dataset.start); };
     });
     renderNeeds();
+    renderSanity();
     update();
   }
 
@@ -162,8 +164,78 @@
     });
   }
 
+  /* The sanity check: what has to come true for today's price to be right, set
+     next to what VALUS expects and where the company is now. */
+  function renderSanity() {
+    var d = S.d, m = S.model, need = m.price_needs, host = id("sanity"), price = d.current_price;
+    var over = price > d.iv_range_high, under = price < d.iv_range_low;
+    var show = m.method === "cash_flow" && (need ? true : over);
+    host.classList.toggle("hidden", !show);
+    if (!show) return;
+    var b = function (s) { return "<strong>" + escHtml(s) + "</strong>"; };
+    var cents = function (v) { return (v < 0 ? "\u2212" : "") + Math.abs(Math.round(v)) + "\u00a2"; };
+    var name = escHtml(String(d.company_name || d.ticker).replace(/,? (Inc|Corp|Corporation|Company|Ltd|Limited|plc|PLC|N\.V|S\.A)\.?$/, ""));
+    // Someone who opened a link with their own numbers is compared with those.
+    var words = function (g) { return (g < 0 ? "a fall of " : "growth of ") + b(pct(Math.abs(g))); };
+    var mine = S.base, own = (m.changed || []).length > 0, expects = own ? "Your numbers say " : "VALUS expects ", lead;
+    if (!need) {
+      lead = "Nothing in the model gets " + name + " to " + b(fmtPrice(price)) + ", not even sales growing 80% a year.";
+    } else {
+      var a = fromPct(need.assumptions), g = pct(a.growth), grew = need.moved.indexOf("growth") >= 0, keeps = need.moved.indexOf("margin") >= 0;
+      if (over || keeps) {
+        lead = "For " + name + " to be worth " + b(fmtPrice(price)) + ", " +
+          (grew ? "sales would have to grow " + b(g + " a year") + " for five years" : "") + (grew && keeps ? ", and " : "") +
+          (keeps ? "it would have to make " + b(cents(a.margin * 100)) + " of profit on every $1 it sells. Today it " +
+            (need.margin_now_pct < 0 ? "loses " : "makes ") + b(cents(Math.abs(need.margin_now_pct))) + "."
+            : ". " + expects + words(mine.growth) + ".");
+      } else if (a.growth < 0) {
+        lead = "Today's price makes sense even if sales shrink " + b(pct(-a.growth) + " a year") + " for five years. " + expects + words(mine.growth) + ".";
+      } else {
+        lead = "Today's price " + (under ? "only needs" : "needs") + " sales to grow " + b(g + " a year") + " for five years. " + expects + words(mine.growth) + ".";
+      }
+    }
+    var times = need ? need.sales_year_ten_needed / need.sales_now : 0;
+    if (over && times >= 3) lead += " In ten years it would be selling about " + b(Math.round(times) + " times") + " what it sells now.";
+    id("sanityLead").innerHTML = lead;
+
+    id("sanitySide").classList.toggle("hidden", !need);
+    if (need) {
+      var last = (m.growth_sources || []).filter(function (s) { return /latest year/.test(s.name); })[0];
+      var row = function (label, small, cells, bold) {
+        return '<tr><th scope="row">' + label + (small ? "<small>" + small + "</small>" : "") + "</th>" + cells.map(function (c, i) {
+          return "<td>" + (bold && i === 2 ? "<strong>" + c + "</strong>" : c) + "</td>";
+        }).join("") + "</tr>";
+      };
+      id("sanityTable").innerHTML = "<thead><tr><td></td>" + [tr("sanity.now", "Now"), own ? "Your numbers" : tr("sanity.valus", "VALUS expects"), tr("sanity.price", "The price needs")]
+        .map(function (h) { return '<th scope="col">' + escHtml(h) + "</th>"; }).join("") + "</tr></thead><tbody>" +
+        row("Sales growth", "a year, for five years", [last ? last.growth_pct.toFixed(1) + "%" : "&ndash;", pct(mine.growth), pct(a.growth)], grew) +
+        row("Profit", "on each $1 of sales", [cents(need.margin_now_pct), cents(mine.margin * 100), cents(a.margin * 100)], keeps) +
+        row("Yearly sales", "now, and in ten years", [big(need.sales_now), big(need.sales_year_ten), big(need.sales_year_ten_needed)], grew) + "</tbody>";
+      id("sanityBtn").addEventListener("click", showSheet);
+    }
+
+    var why = d.dcf_confidence !== "high" ? (d.dcf_confidence_reasons || []).slice(0, 3) : [];
+    id("sanityWhy").classList.toggle("hidden", !why.length);
+    id("sanityWhyTitle").textContent = "Why confidence is " + (d.dcf_confidence || "low");
+    id("sanityWhyList").innerHTML = why.map(function (w) { return "<li>" + escHtml(w) + "</li>"; }).join("");
+    id("sanityMissing").classList.toggle("hidden", !d.not_counted);
+    id("sanityMissingText").textContent = d.not_counted || "";
+  }
+
+  // The sliders live on the first tab, so open it before going there.
+  function showSheet() {
+    if (typeof switchTickerTab === "function") switchTickerTab("dcf");
+    id("sheet").scrollIntoView({ block: "start", behavior: root.matchMedia && root.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }
+
   function renderNeeds() {
-    var g = S.model.implied_growth_pct, l = lever("growth"), btn = id("shNeedsBtn");
+    var g = S.model.implied_growth_pct, l = lever("growth"), btn = id("shNeedsBtn"), need = S.model.price_needs;
+    if (need && need.moved.join() !== "growth") {
+      btn.classList.remove("hidden");
+      id("shNeedsText").textContent = need.text;
+      btn.textContent = tr("sanity.try", "Try these numbers");
+      return;
+    }
     var what = S.model.method === "book_value" ? "book value" : "sales";
     btn.classList.toggle("hidden", g == null);
     if (g == null) {
@@ -311,7 +383,7 @@
     var cols = [["low", tr("case.low", "Cautious")], ["base", "VALUS"], ["high", tr("case.high", "Hopeful")],
                 ["price", tr("case.price", "What the price needs")]];
     var runs = cols.map(function (c) { var a = caseOf(c[0]); return a ? run(S.facts, a) : null; });
-    var price = S.d.current_price;
+    var price = S.d.current_price, moved = (S.model.price_needs || {}).moved || ["growth"];
     var row = function (label, cell, cls) {
       return "<tr" + (cls ? ' class="' + cls + '"' : "") + '><th scope="row">' + escHtml(label) + "</th>" +
         runs.map(function (r, i) { return "<td>" + (r ? cell(r, cols[i][0]) : "&ndash;") + "</td>"; }).join("") + "</tr>";
@@ -323,7 +395,7 @@
       S.model.levers.map(function (l) {
         return row(tr("lever." + S.model.method + "." + l.key, l.label), function (r, c) {
           var v = pct(r.assumptions[l.key]);
-          return c === "price" && l.key === "growth" ? "<strong>" + v + "</strong>" : v;
+          return c === "price" && moved.indexOf(l.key) >= 0 ? "<strong>" + v + "</strong>" : v;
         });
       }).join("") +
       row(tr("case.worth", "Worth per share"), function (r, c) { return fmtPriceCompact(worth(r, c)); }, "is-total") +
@@ -331,7 +403,10 @@
         var g = (worth(r, c) / price - 1) * 100;
         return c === "price" ? "0%" : (g > 0 ? "+" : "\u2212") + Math.abs(g).toFixed(0) + "%";
       }) + "</tbody>";
-    id("casesNote").textContent = runs[3]
+    id("casesNote").textContent = runs[3] && moved.indexOf("margin") >= 0
+      ? (moved.length > 1 ? "No growth rate gets to today's price by itself. So the last column also gives the company a 30% profit margin, close to what Apple makes."
+        : "No growth rate gets to today's price by itself. The last column shows how much more profitable it would have to be instead.")
+      : runs[3]
       ? "The last column keeps VALUS's other three assumptions and asks how fast growth would have to be for today's price to be right."
       : "No growth rate in the model gets to today's price by itself. It would also take higher margins or lower risk.";
   }

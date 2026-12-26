@@ -3349,11 +3349,39 @@ button.home-toppick:hover { background: var(--tile); box-shadow: -14px 0 0 var(-
    The valuation sheet (static/js/model.js): four assumptions on the left, the
    value they give on the right, then the same model four ways.
    ════════════════════════════════════════════════════════════════════════ */
+/* The sanity check: words on the left, the three columns to compare on the right */
+.vfield__why { margin-top: 2px; font-size: 14.5px; line-height: 1.4; color: var(--ink-secondary); text-wrap: pretty; }
+.sanity { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 28px 64px; margin-top: 34px; padding-top: 30px; border-top: 1.5px solid var(--rule); }
+.sanity__lead { margin: 12px 0 0; font-size: 21px; line-height: 1.45; letter-spacing: -0.012em; color: var(--ink-secondary); text-wrap: pretty; }
+.sanity__lead strong { font-weight: 600; color: var(--ink-primary); }
+.sanity__note { margin-top: 22px; }
+.sanity__note h4 { margin: 0 0 4px; font-size: 16px; line-height: 1.4; font-weight: 600; letter-spacing: -0.01em; color: var(--ink-primary); }
+.sanity__note p, .sanity__note li { margin: 0; font-size: 16px; line-height: 1.5; color: var(--ink-secondary); text-wrap: pretty; }
+.sanity__note ul { margin: 0; padding-left: 18px; }
+.sanity__side .btn-line { margin-top: 20px; }
+table.dt.cases.sanity__table :is(td, th) { padding-top: 14px; padding-bottom: 14px; }
+table.dt.cases.sanity__table thead :is(td, th) { padding-top: 0; }
+table.dt.cases.sanity__table :is(td, th):first-child { width: 34%; }
+table.dt.cases.sanity__table tbody th { font-weight: 600; color: var(--ink-primary); }
+table.dt.cases.sanity__table th small { display: block; font-size: 14.5px; font-weight: 400; color: var(--ink-muted); }
+table.dt.cases.sanity__table tbody td { font-size: 19px; }
+table.dt.cases.sanity__table td:nth-child(3) { font-weight: 400; color: inherit; }
+table.dt.cases.sanity__table td:nth-child(4) strong { font-weight: 600; color: var(--ink-primary); }
+@media (max-width: 900px) { .sanity { grid-template-columns: minmax(0, 1fr); gap: 24px; } }
+@media (max-width: 640px) {
+  .sanity__lead { font-size: 18.5px; }
+  table.dt.cases.sanity__table tbody td { font-size: 17px; }
+  table.dt.cases.sanity__table thead th { font-size: 14px; }
+  table.dt.cases.sanity__table :is(td, th) { padding-left: 8px; }
+  table.dt.cases.sanity__table :is(td, th):first-child { padding-left: 0; }
+  .sanity__side .btn-line { width: 100%; }
+}
+
 .results-bar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 32px; margin-top: 34px; border-bottom: 1.5px solid var(--rule); }
 .results-bar .ticker-tabs { margin: 0; }
 .results-bar .results-actions { margin: 0 0 11px; }
 
-.sheet { padding: 40px 0 52px; }
+.sheet { padding: 40px 0 52px; scroll-margin-top: calc(var(--header-h) - 8px); }
 .sheet__title { margin: 0; font-size: 30px; line-height: 1.15; font-weight: 600; font-stretch: 106%; letter-spacing: -0.035em; color: var(--ink-primary); }
 .sheet__lead { margin: 8px 0 0; font-size: 17px; line-height: 1.5; color: var(--ink-secondary); max-width: 64ch; }
 /* Three starting points, joined into one control. */

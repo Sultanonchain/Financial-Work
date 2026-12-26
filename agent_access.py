@@ -120,7 +120,7 @@ def brief(d, site):
     gap = d.get("margin_of_safety")
     conf = d.get("dcf_confidence") or "moderate"
     what = "sales" if m["method"] == "cash_flow" else "book value"
-    needs = m.get("implied_growth_pct")
+    needs, more = m.get("implied_growth_pct"), m.get("price_needs") or {}
     expects = next(l["value"] for l in m["levers"] if l["key"] == "growth")
     out["verdict"] = {"label": v.get("label"), "meaning": v.get("narrative")}
     out["fair_value"] = {
@@ -139,8 +139,13 @@ def brief(d, site):
         "based_on": l["why"],
     } for l in m["levers"]]
     out["price_needs"] = {
-        "growth_pct": needs, "valus_expects_pct": expects,
-        "meaning": (f"Today's price needs {what} to grow {needs:g}% a year for five years. VALUS expects {expects:g}%."
+        "growth_pct": more["assumptions"]["growth"] if more else needs, "valus_expects_pct": expects,
+        "margin_pct": more["assumptions"]["margin"] if "margin" in (more.get("moved") or []) else None,
+        "yearly_sales_now": more.get("sales_now"),
+        "yearly_sales_year_ten": more.get("sales_year_ten"),
+        "yearly_sales_year_ten_needed": more.get("sales_year_ten_needed"),
+        "meaning": (more["text"] if more.get("text") else
+                    f"Today's price needs {what} to grow {needs:g}% a year for five years. VALUS expects {expects:g}%."
                     if needs is not None else
                     "No growth rate gets to today's price by itself. It would also take higher margins or less risk."),
     }
@@ -150,13 +155,25 @@ def brief(d, site):
         "price_affects_estimate": False,
     }
     out["other_views"] = _other_views(d)
-    out["notes"] = d.get("dcf_notes") or []
+    out["not_counted"] = d.get("not_counted")
+    # The site keeps a tone beside each note. Here only the words are wanted, and
+    # only the ones not already given as a reason for the confidence.
+    notes = [n.get("text") if isinstance(n, dict) else n for n in d.get("dcf_notes") or []]
+    out["notes"] = [n for n in notes if n and n not in out["confidence"]["against"]]
     out["summary"] = (
         f"VALUS estimates {name} ({t}) is worth about {_money(_round_money(iv), ccy)} a share, in a range of "
         f"{_money(_round_money(lo), ccy)} to {_money(_round_money(hi), ccy)}. The price is {_money(price, ccy)}, so the estimate is "
         f"{_gap_words(gap)}. Verdict: {v.get('label')}. Confidence: {conf}.")
     out.update(links=links, disclaimer=DISCLAIMER, source="VALUS")
     return out
+
+
+def _big(v, ccy):
+    """$1.2 trillion. Three figures are plenty for a sum ten years away."""
+    if v is None:
+        return "Not known"
+    size, word = next(((s, w) for s, w in ((1e12, " trillion"), (1e9, " billion"), (1e6, " million")) if v >= s), (1, ""))
+    return _money(float(f"{v / size:.3g}"), ccy).replace(".00", "") + word
 
 
 def _other_views(d):
@@ -228,7 +245,15 @@ def markdown(b):
             ["Assumption", "VALUS uses", "Low case", "High case", "Based on"],
             [[f"{a['name']}, {a['meaning']}", _pct(a["value_pct"]), _pct(a["low_case_pct"]),
               _pct(a["high_case_pct"]), a["based_on"]] for a in b["assumptions"]])]
-        out += ["## What today's price needs", b["price_needs"]["meaning"]]
+        out += ["## The sanity check: what today's price needs", b["price_needs"]["meaning"]]
+        n = b["price_needs"]
+        if n.get("yearly_sales_year_ten_needed"):
+            out.append(guide._md_table(["Yearly sales", ""], [
+                ["Now", _big(n["yearly_sales_now"], ccy)],
+                ["In ten years, as VALUS expects", _big(n["yearly_sales_year_ten"], ccy)],
+                ["In ten years, as today's price needs", _big(n["yearly_sales_year_ten_needed"], ccy)]]))
+        if b.get("not_counted"):
+            out.append(b["not_counted"])
         c = b["confidence"]
         out += [f"## Confidence: {c['level']}",
                 "\n".join([f"- For: {x}" for x in c["for"]] + [f"- Against: {x}" for x in c["against"]])
@@ -379,7 +404,10 @@ FIELDS = [
     ["`fair_value.chance_worth_more_than_price_pct`", "How often the estimate beat the price over thousands of reruns of the model"],
     ["`confidence.level`", "high, moderate or low, with reasons in `for` and `against`"],
     ["`assumptions`", "The four assumptions, each with its low and high case and where it comes from"],
-    ["`price_needs.growth_pct`", "The yearly growth that would make today's price right. Null if no growth rate does it alone"],
+    ["`price_needs.growth_pct`", "The yearly growth that would make today's price right. Null if nothing in the model does"],
+    ["`price_needs.margin_pct`", "Null when growth alone explains the price. Otherwise the profit margin needed as well"],
+    ["`price_needs.yearly_sales_year_ten_needed`", "Sales in year ten if the price is right. Compare it with `yearly_sales_now`"],
+    ["`not_counted`", "What the estimate leaves out, when the price is above the range"],
     ["`other_views`", "Analysts' average target and a value from similar companies. Neither is used in the estimate"],
     ["`your_view`", "Only when you send assumptions: the value they give"],
     ["`calculated_at`", "When this was worked out, in UTC. Answers are reused for an hour or more"],
@@ -446,7 +474,10 @@ def openapi(site):
                 assumptions={"type": "array", "items": obj(
                     key={"type": "string", "enum": list(LEVERS)}, name={"type": "string"}, meaning={"type": "string"},
                     value_pct=num, low_case_pct=num, high_case_pct=num, based_on={"type": "string"})},
-                price_needs=obj(growth_pct=num, valus_expects_pct=num, meaning={"type": "string"}),
+                price_needs=obj(growth_pct=num, valus_expects_pct=num, margin_pct=num, yearly_sales_now=num,
+                                yearly_sales_year_ten=num, yearly_sales_year_ten_needed=num,
+                                meaning={"type": "string"}),
+                not_counted={"type": ["string", "null"]},
                 method=obj(name={"type": "string"}, version={"type": "string"}, value_after_year_ten_pct=num,
                            price_affects_estimate={"type": "boolean"}),
                 other_views=obj(analysts_average_target=num, analysts_counted=num, valued_like_similar_companies=num),

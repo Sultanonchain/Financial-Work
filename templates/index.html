@@ -327,8 +327,8 @@
     <div class="hero__lead">
     <h1 class="hero__title" data-i18n-html="hero.title">What is this stock actually&nbsp;worth?</h1>
     <p class="hero__subtitle" data-i18n="hero.subtitle">
-      Type a ticker. VALUS estimates a fair value range from the company's cash
-      flow, sets it against today's price, and shows every assumption behind it.
+      The sanity check on the AI boom. Type any ticker to see what the business
+      looks worth, and what you have to believe to pay today's price.
     </p>
 
     <div class="search-shell">
@@ -1016,6 +1016,7 @@
             <div class="vfield">
               <span class="vfield__label" data-i18n="insight.confidence">Confidence in this estimate</span>
               <span class="vfield__value" id="vConfidence">N/A</span>
+              <span class="vfield__why" id="vConfidenceWhy"></span>
             </div>
 
             <div class="vfield vfield--method">
@@ -1037,6 +1038,27 @@
     <!-- On every results view, right under the verdict it qualifies. -->
     <p class="results-disclaimer" role="note"><strong>Educational analysis, not financial advice.</strong>
       These are estimates from public data and can be wrong. <a href="/terms">Terms</a></p>
+
+    <!-- The sanity check: what today's price needs, next to what VALUS expects
+         (static/js/model.js). Hidden when the model has nothing to compare. -->
+    <section class="sanity hidden" id="sanity" aria-labelledby="sanityTitle">
+      <div class="sanity__read">
+        <h3 class="sheet__title" id="sanityTitle" data-i18n="sanity.title">The sanity check</h3>
+        <p class="sanity__lead" id="sanityLead"></p>
+        <div class="sanity__note hidden" id="sanityWhy">
+          <h4 id="sanityWhyTitle"></h4>
+          <ul id="sanityWhyList"></ul>
+        </div>
+        <div class="sanity__note hidden" id="sanityMissing">
+          <h4 data-i18n="sanity.missing">What VALUS does not count</h4>
+          <p id="sanityMissingText"></p>
+        </div>
+      </div>
+      <div class="sanity__side" id="sanitySide">
+        <div class="table-wrap"><table class="dt cases sanity__table" id="sanityTable"></table></div>
+        <button type="button" class="btn-line" data-start="price" id="sanityBtn" data-i18n="sanity.try">Try these numbers</button>
+      </div>
+    </section>
 
     <!-- ── DETAIL ─────────────────────────────────────────────────────────
          Valuation (the model, open for the reader to change), Company (who

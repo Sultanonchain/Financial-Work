@@ -6025,7 +6025,10 @@ def _analyze_cache_key(ticker, args):
     # should have bumped this and didn't.
     #
     # v8 is the single-model rewrite (valuation.py). Every number changed.
-    return f"valus:analyze:v8:{ticker}|{relevant}"
+    #
+    # v9 carries what the price needs, what is not counted and the stricter
+    # confidence label. No value changed, but some verdicts did.
+    return f"valus:analyze:v9:{ticker}|{relevant}"
 
 def _analyze_cache_get(key):
     # 1. Check Redis first (shared across all Vercel instances)
@@ -7845,6 +7848,49 @@ def _assumption_overrides(args):
     return out
 
 
+# What a price may be counting on that no accounts show yet. Only for companies
+# where it is the whole argument; everyone else gets the general sentence.
+_NOT_COUNTED = {
+    "TSLA": "robotaxis and humanoid robots",
+}
+
+
+def _not_counted(ticker, price, high, confidence):
+    """What the estimate leaves out, for a price above the range that rests on it."""
+    if not price or high is None or price <= high:
+        return None
+    what = _NOT_COUNTED.get((ticker or "").upper()) or ("new products" if confidence == "low" else None)
+    if not what:
+        return None
+    return (f"VALUS counts the business in the accounts today. It does not count what {what} "
+            "might earn one day. If you believe in that, a higher price can make sense.")
+
+
+def _grow_words(g):
+    return f"growth of {g * 100:.1f}%" if g >= 0 else f"a fall of {-g * 100:.1f}%"
+
+
+def _price_needs_text(engine):
+    """What today's price needs, in one or two sentences. None if nothing in the model gets there."""
+    need = engine.get("price_needs") if engine else None
+    if not need:
+        return None
+    a, ours, pc = need["assumptions"], engine["assumptions"], (lambda v: f"{v * 100:.1f}%")
+    what = "sales" if engine["method"] == "cash_flow" else "book value"
+    if need["moved"] == ["growth"]:
+        if a["growth"] < 0:
+            verb = "shrink" if what == "sales" else "shrinks"
+            return (f"Today's price makes sense even if {what} {verb} {pc(-a['growth'])} a year for five years. "
+                    f"VALUS expects {_grow_words(ours['growth'])}.")
+        return (f"Today's price needs {what} to grow {pc(a['growth'])} a year for five years. "
+                f"VALUS expects {pc(ours['growth']) if ours['growth'] >= 0 else _grow_words(ours['growth'])}.")
+    if need["moved"] == ["margin"]:
+        return (f"Today's price needs a profit margin of {pc(a['margin'])}. "
+                f"VALUS expects {pc(ours['margin'])}, and it is {pc(need['margin_now'])} today.")
+    return (f"Today's price needs sales to grow {pc(a['growth'])} a year for five years and a profit margin "
+            f"of {pc(a['margin'])}. VALUS expects {pc(ours['growth'])} and {pc(ours['margin'])}.")
+
+
 def _run_engine(inputs, overrides=None):
     try:
         return valuation.value_company(inputs, overrides)
@@ -7914,8 +7960,9 @@ def _verdict_summary(ticker, engine, priced_for, price, iv, lo, hi, analyst_targ
                    else f"needs about {ig:.1f}% a year, with everything else the same."))
         elif iv is not None and iv < price:
             reasons.append(
-                f"VALUS expects {what} to grow about {g:.1f}% a year for five years. No growth rate "
-                "in the model gets to today's price without higher profit margins or lower risk too.")
+                _price_needs_text(engine)
+                or f"VALUS expects {what} to grow about {g:.1f}% a year for five years. No growth rate "
+                   "in the model gets to today's price without higher profit margins or lower risk too.")
         reasons.append(
             f"With cautious to hopeful assumptions it is worth {_money(lo)} to {_money(hi)}. "
             f"At {_money(price)}, the price is "
@@ -7962,9 +8009,13 @@ def _model_payload(engine):
         return None
     m, pc = engine["method"], (lambda v: round(v * 100, 1))
     a, d, cases = engine["assumptions"], engine["default_assumptions"], engine["cases"]
+    need = engine.get("price_needs")
     levers = []
     for k in valuation.LEVERS:
         lo, hi = _lever_bounds(m, k, a[k])
+        if need and need["assumptions"][k] * 100 > hi:
+            # The slider has to be able to reach what the price needs.
+            hi = round(min(valuation.LIMITS[m][k][1] * 100, need["assumptions"][k] * 100 + 5))
         levers.append({
             "key": k, "label": _LEVER_LABELS[m][k], "meaning": _LEVER_MEANING[m][k],
             "value": pc(a[k]), "default": pc(d[k]), "yours": k in engine["changed"],
@@ -7994,6 +8045,13 @@ def _model_payload(engine):
                    "present_value": round(y["present_value"])}
                   for y in cases["base"]["years"]],
     }
+    if need:
+        out["price_needs"] = {
+            "text": _price_needs_text(engine), "moved": need["moved"],
+            "assumptions": {k: round(need["assumptions"][k] * 100, 3) for k in valuation.LEVERS},
+            **({"margin_now_pct": pc(need["margin_now"]),
+                **{k: round(need[k]) for k in ("sales_now", "sales_year_ten", "sales_year_ten_needed",
+                                               "profit_year_ten_needed")}} if m == "cash_flow" else {})}
     if check:
         out["cash_check"] = {"model_year_one": round(check["model_year_one"]),
                              "reported": round(check["reported"])}
@@ -8801,6 +8859,8 @@ def analyze():
             "dcf_confidence_label":      dcf_conf_label,
             "dcf_confidence_strengths":  dcf_conf_strengths,
             "dcf_confidence_warnings":   dcf_conf_warnings,
+            "dcf_confidence_reasons":    engine["confidence_reasons"] if valued else [],
+            "not_counted":               _not_counted(ticker, price, iv_range_high, dcf_conf_level) if valued else None,
             # Discovery Layer, catalyst research
             "catalyst_insights":         catalyst_insights,
             "has_positive_catalyst":     has_positive_catalyst,

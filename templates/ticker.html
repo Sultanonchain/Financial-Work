@@ -64,7 +64,9 @@
       {% endfor %}
     </tbody>
   </table></div>
+  <h2>The sanity check</h2>
   <p>{{ b.price_needs.meaning }}</p>
+  {% if b.not_counted %}<p>{{ b.not_counted }}</p>{% endif %}
 
   <h2>Confidence: {{ b.confidence.level }}</h2>
   <ul>

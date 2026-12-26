@@ -852,6 +852,8 @@ function renderZone1(d) {
     confEl.className = "vfield__value";
     const warn = (d.dcf_confidence_warnings || [])[0];
     confEl.title = warn ? String(warn).trim() : "";
+    // Say why in a few words, unless there is nothing to explain.
+    $("vConfidenceWhy").textContent = d.model && conf !== "high" ? (d.dcf_confidence_reasons || [])[0] || "" : "";
   }
 
   // 5. How it was valued
@@ -4591,7 +4593,7 @@ const I18N = {
     "onb.text": "VALUS estima el <strong>valor justo</strong> de cada acción con un modelo de <strong>flujo de caja descontado (DCF)</strong> a 10 años, proyectando los flujos futuros al presente y dividiéndolos entre el número de acciones. Compáralo con el precio de mercado y obtienes un <strong>margen de seguridad</strong> (MOS). Cuanto mayor sea el descuento, mejor será la <strong>calificación A-F</strong>.",
     "onb.gotit": "Entendido",
     "hero.title": "¿Cuánto vale realmente esta&nbsp;acción?",
-    "hero.subtitle": "Escribe un ticker. VALUS estima un rango de valor justo a partir del flujo de caja de la empresa, lo compara con el precio de hoy y muestra cada supuesto que hay detrás.",
+    "hero.subtitle": "La prueba de realidad para el boom de la IA. Escribe cualquier ticker y mira cuánto parece valer el negocio y qué tienes que creer para pagar el precio de hoy.",
     "home.compare": "Comparar dos o tres acciones",
     "spec.name": "Empresa de ejemplo",
     "spec.tag": "Cómo leer un resultado",
@@ -4661,6 +4663,12 @@ const I18N = {
     "tab.valuation": "Valoración",
     "tab.company": "Empresa",
     "tab.news": "Noticias",
+    "sanity.title": "La prueba de realidad",
+    "sanity.missing": "Lo que VALUS no cuenta",
+    "sanity.try": "Probar estos números",
+    "sanity.now": "Hoy",
+    "sanity.valus": "VALUS espera",
+    "sanity.price": "El precio exige",
     "sheet.title": "Lo que tienes que creer",
     "sheet.lead": "Cuatro números deciden cuánto vale esta empresa. Cambia el que quieras.",
     "sheet.valus": "VALUS dice que vale",
@@ -4763,7 +4771,7 @@ const I18N = {
     "onb.text": "VALUS 用 10 年期<strong>现金流折现（DCF）</strong>模型估算每只股票的<strong>合理价值</strong>，把未来现金折算到今天再除以股本。将其与市场价格比较，就得到<strong>安全边际</strong>（MOS）。折价越大，<strong>A-F 评级</strong>越高。",
     "onb.gotit": "知道了",
     "hero.title": "这只股票到&#8288;底值多少钱？",
-    "hero.subtitle": "输入股票代码。VALUS 会根据公司的现金流估算一个合理价值区间，与今天的价格对比，并展示背后的每一个假设。",
+    "hero.subtitle": "给 AI 热潮做一次理性检查。输入任意股票代码，看看这家公司大概值多少钱，以及按今天的价格买入需要相信什么。",
     "home.compare": "对比两到三只股票",
     "spec.name": "示例公司",
     "spec.tag": "如何解读结果",
@@ -4833,6 +4841,12 @@ const I18N = {
     "tab.valuation": "估值",
     "tab.company": "公司",
     "tab.news": "新闻",
+    "sanity.title": "理性检查",
+    "sanity.missing": "VALUS 没有计入什么",
+    "sanity.try": "试试这些数字",
+    "sanity.now": "现在",
+    "sanity.valus": "VALUS 预期",
+    "sanity.price": "价格所需",
     "sheet.title": "你需要相信什么",
     "sheet.lead": "四个数字决定这家公司值多少钱，每一个都可以改。",
     "sheet.valus": "VALUS 认为它值",
