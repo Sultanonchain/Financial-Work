@@ -119,6 +119,10 @@ METHOD = [
         ("p", "VALUS also runs the model backwards. It keeps everything else the same and finds the sales growth "
               "that would make the fair value equal today's price. If the price needs 17% a year and the "
               "company has been growing at 6%, that is worth knowing whether or not you trust the estimate."),
+        ("p", f"Sometimes no growth rate is enough. Then VALUS also gives the company a {v.GREAT_MARGIN:.0%} profit "
+              "margin, close to what Apple makes, and asks again. That is the sanity check on "
+              "the stock page: today, what VALUS expects, and what the price needs, side by side. It does not say "
+              "the price is wrong. It says what has to come true for the price to be right."),
     ]),
     ("verdict", "Verdicts", [
         ("table", ["Verdict", "When it is used"], [
@@ -138,10 +142,14 @@ METHOD = [
             "The range is wide.",
             "It is not solidly profitable today.",
             "There are fewer than three years of accounts.",
-            "The price is less than 40% or more than 250% of the estimate. The market can be wrong, but "
-            "by that much it more often knows something the accounts do not show yet.",
+            "The estimate already needs the profit margin to at least double from today.",
+            "The estimate is less than half the price, or more than double it. The market can be wrong, but "
+            "by that much it more often knows something the accounts do not show yet. It loses more marks "
+            "below 25% or above 400%.",
             "No analyst has published a sales forecast.",
         ]),
+        ("p", "Low confidence does not mean the estimate is a mistake. It means the accounts alone "
+              "cannot settle what this company is worth."),
     ]),
     ("missing", "What it gets wrong", [
         ("list", [

@@ -1,0 +1,13 @@
+{# How a link to this page looks when it is shared. Needs share_title and share_text. #}
+  <meta property="og:site_name" content="VALUS"/>
+  <meta property="og:type" content="website"/>
+  <meta property="og:title" content="{{ share_title }}"/>
+  <meta property="og:description" content="{{ share_text }}"/>
+  <meta property="og:url" content="{{ share_base() }}{{ share_path or request.path }}"/>
+  <meta property="og:image" content="{{ share_base() }}/static/img/share.png"/>
+  <meta property="og:image:width" content="1200"/>
+  <meta property="og:image:height" content="630"/>
+  <meta property="og:image:alt" content="What is this stock actually worth? An example chart: a price line above a glass band that marks the fair value range."/>
+  <meta name="twitter:card" content="summary_large_image"/>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml"/>
+  <link rel="apple-touch-icon" href="/static/img/icon-180.png"/>

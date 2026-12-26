@@ -68,9 +68,31 @@ def main():
     STORE["DEMO"], STORE["NONE"], STORE["OTHR"] = payload(), payload("NONE", False), payload("OTHR")
     STORE["FUND"] = {"ticker": "FUND", "company_name": "Demo Fund", "asset_type": "etf", "is_etf": True,
                      "currency": "USD", "current_price": 50.0, "calculated_at": "2026-12-25T10:00:00Z"}
+    hype = payload("HYPE")
+    hype.update(current_price=900.0, margin_of_safety=-83.3, dcf_confidence="low",
+                not_counted="VALUS counts the business in the accounts today.",
+                dcf_confidence_warnings=["The range is wide."],
+                dcf_notes=[{"type": "warn", "text": "The range is wide."}, {"type": "warn", "text": "It is a cyclical business."}])
+    hype["model"].update(implied_growth_pct=None, price_needs={
+        "text": "Today's price needs sales to grow 40.0% a year for five years and a profit margin of 30.0%.",
+        "moved": ["growth", "margin"], "assumptions": {"growth": 40.0, "margin": 30.0, "discount_rate": 9.0, "terminal_growth": 3.0},
+        "margin_now_pct": 5.0, "sales_now": 104e9, "sales_year_ten": 279e9, "sales_year_ten_needed": 1.41e12})
+    STORE["HYPE"] = hype
     A.app.view_functions["analyze"] = fake_analyze
     A.analyze = fake_analyze
     c = A.app.test_client()
+
+    print("\nThe sanity check")
+    j = c.get("/api/v1/valuation/HYPE").get_json()
+    n = j["price_needs"]
+    check("growth and margin the price needs", (n["growth_pct"], n["margin_pct"], n["valus_expects_pct"]) == (40.0, 30.0, 6.0), n)
+    check("sales now and in ten years", (n["yearly_sales_now"], n["yearly_sales_year_ten_needed"]) == (104e9, 1.41e12), n)
+    check("what is left out", j["not_counted"].startswith("VALUS counts"), j.get("not_counted"))
+    md = c.get("/stocks/HYPE.md").get_data(as_text=True)
+    check("the markdown says it too", all(x in md for x in ("sanity check", "$104 billion", "$1.41 trillion", "VALUS counts")), md[-900:])
+    check("notes are plain words, each said once", j["notes"] == ["It is a cyclical business."]
+          and md.count("The range is wide.") == 1 and "{'" not in c.get("/stocks/HYPE").text, j["notes"])
+    check("growth alone leaves the margin empty", c.get("/api/v1/valuation/DEMO").get_json()["price_needs"]["margin_pct"] is None)
 
     print("\nJSON")
     r = c.get("/api/v1/valuation/DEMO")

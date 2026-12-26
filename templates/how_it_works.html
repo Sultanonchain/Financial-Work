@@ -6,6 +6,8 @@
   <title>How VALUS works · what a stock looks worth, and why</title>
   <meta name="description" content="Search a stock, see a fair value range, change the four assumptions behind it, and see what today's price needs. A short guide to VALUS."/>
   <link rel="canonical" href="/how-it-works"/>
+  {% set share_title = "How VALUS works" %}{% set share_text = "What a stock looks worth, the four numbers behind it, and what today's price needs." %}
+  {% include '_share.html' %}
   <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}"/>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap" rel="stylesheet"/>
   <script defer src="/_vercel/insights/script.js"></script>
@@ -32,7 +34,8 @@
     <h2>What you see</h2>
     <p><strong>A range, not just a number.</strong> Nobody can know the exact value of a company. The glass on the chart is the range VALUS thinks is fair, and the line is the price over the past year. If the line runs through the glass, the price looks fair.</p>
     <p><strong>A verdict.</strong> From Deeply Undervalued to Deeply Overvalued. It compares VALUS's estimate with today's price. It does not tell you to buy or sell.</p>
-    <p><strong>Confidence.</strong> High, moderate or low. A steady company with years of accounts scores high. A company that is losing money scores low, and you should trust the estimate less.</p>
+    <p><strong>Confidence.</strong> High, moderate or low. A steady company with years of accounts scores high. A company that is losing money, or whose price is far from anything its accounts show, scores low. Then trust the estimate less.</p>
+    <p><strong>The sanity check.</strong> What today's price needs to come true, next to what VALUS expects and where the company is now. If a price needs sales to grow 40% a year, you can decide whether you believe that.</p>
   </section>
 
   <section>

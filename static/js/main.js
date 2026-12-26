@@ -309,13 +309,16 @@ function showRateLimit(data) {
   let secondaryHref = null;
   let secondaryLabel = null;
 
-  if (data && data.error === "search_limit_anon") {
+  if (data && data.error === "rate_limited") {
+    // Too fast, not out of searches, so nothing to sell here.
+    body = "That was a lot of requests in a short time. Wait a minute and try again.";
+  } else if (data && data.error === "search_limit_anon") {
     // Match the product spec verbatim. The signed-in/$2 numbers come from
     // the server payload so they stay in sync if we ever tune the tiers.
-    body = `You've used your ${limit ?? 5} free searches today. ` +
+    body = data.shared_network ? data.message
+         : `You've used your ${limit ?? 5} free searches today. ` +
            `Sign in for ${SIGNED_IN_LIMIT_LABEL}/day or upgrade to VALUS+ for unlimited, $2/month`;
-    const next = window.location.pathname + window.location.search + window.location.hash;
-    primaryHref = `/auth/login?next=${encodeURIComponent(next)}`;
+    primaryHref = "#signin";
     primaryLabel = "Sign in (free)";
     secondaryLabel = "VALUS+, Unlimited for $2/month";
   } else if (data && data.error === "search_limit_signed_in") {
@@ -328,6 +331,8 @@ function showRateLimit(data) {
     secondaryLabel = "VALUS+, Unlimited for $2/month";
   }
 
+  banner.querySelector(".limit-banner__title").textContent =
+    data?.error === "rate_limited" ? "One moment" : "Daily search limit";
   banner.querySelector(".limit-banner__msg").textContent = body;
 
   const actions = banner.querySelector(".limit-banner__actions");
@@ -335,6 +340,7 @@ function showRateLimit(data) {
   if (primaryLabel) {
     const a = document.createElement("a");
     a.href = primaryHref || "#";
+    a.onclick = (e) => { e.preventDefault(); signInWithGoogle(); };
     a.className = "limit-banner__btn limit-banner__btn--ghost";
     a.textContent = primaryLabel;
     actions.appendChild(a);
@@ -348,6 +354,7 @@ function showRateLimit(data) {
     actions.appendChild(b);
   }
   banner.hidden = false;
+  if (secondaryLabel) track("Limit reached", { who: data?.shared_network ? "network" : data?.signed_in ? "free" : "guest" });
   banner.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
@@ -357,7 +364,7 @@ function showRateLimit(data) {
 const SIGNED_IN_LIMIT_LABEL = "8";
 function ensureLimitBanner() {
   let el = document.getElementById("limitBanner");
-  if (el) return el;
+  if (el) return placeLimitBanner(el);
   el = document.createElement("div");
   el.id = "limitBanner";
   el.className = "limit-banner";
@@ -371,8 +378,14 @@ function ensureLimitBanner() {
       <div class="limit-banner__actions"></div>
     </div>
   `;
-  // Mount right above the error shell so it sits in a predictable place
-  // on every view (hero, results, etc.). Falls back to <body> if not found.
+  return placeLimitBanner(el);
+}
+
+// Straight under the search box they just used. If another view has the search
+// box hidden, it goes at the top of the results instead.
+function placeLimitBanner(el) {
+  const form = $("searchForm");
+  if (form && form.offsetParent) { form.after(el); return el; }
   const host = document.querySelector(".error-shell")?.parentElement || document.body;
   host.insertBefore(el, host.firstChild);
   return el;
@@ -413,6 +426,7 @@ function renderResults(d) {
   // The verdict needs the valuation and nothing else, so it paints on its own.
   resetPanels();
   renderZone1(d);
+  track("Stock opened", { valued: !!d.model });
   $("results").scrollIntoView({ behavior: "smooth", block: "start" });
 
   // The panels on the next frame, then the detail, so neither holds up the
@@ -852,6 +866,8 @@ function renderZone1(d) {
     confEl.className = "vfield__value";
     const warn = (d.dcf_confidence_warnings || [])[0];
     confEl.title = warn ? String(warn).trim() : "";
+    // Say why in a few words, unless there is nothing to explain.
+    $("vConfidenceWhy").textContent = d.model && conf !== "high" ? (d.dcf_confidence_reasons || [])[0] || "" : "";
   }
 
   // 5. How it was valued
@@ -3213,32 +3229,6 @@ function exportItemsToCsv(items, basename) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-// ── Onboarding callout (Phase 8d) ────────────────────────────────────
-// First-visit explainer above the hero.  Shown only when the user has
-// never dismissed it; after dismissal the localStorage flag persists
-// so it never returns.
-const ONBOARD_KEY = "valus.onboarded.v1";
-
-function setupOnboardingCallout() {
-  const el    = document.getElementById("onboardingCallout");
-  const close = document.getElementById("onboardingCalloutClose");
-  if (!el) return;
-  let seen = false;
-  try { seen = !!localStorage.getItem(ONBOARD_KEY); } catch {}
-  if (seen) {
-    // Stay hidden, already dismissed on a previous visit.
-    el.classList.add("hidden");
-    return;
-  }
-  el.classList.remove("hidden");
-  if (close) {
-    close.onclick = () => {
-      el.classList.add("hidden");
-      try { localStorage.setItem(ONBOARD_KEY, "1"); } catch {}
-    };
-  }
-}
-
 function setupAddPortfolioButton() {
   const btn = $("addPortfolioBtn");
   const txt = $("addPortfolioTxt");
@@ -4367,8 +4357,7 @@ function startCheckout() {
   // sign-in server-side; this is just nicer UX for the typical path.
   if (!_ME) {
     sessionStorage.setItem("valus.pending_intent", "subscribe");
-    const next = encodeURIComponent("/subscribe");
-    window.location.href = `/auth/login?next=${next}`;
+    signInWithGoogle("/subscribe");
     return;
   }
   if (!_STRIPE_CONFIGURED) {
@@ -4380,6 +4369,7 @@ function startCheckout() {
     showManageSubscription();
     return;
   }
+  track("Checkout started");
   window.location.href = "/subscribe";
 }
 
@@ -4424,6 +4414,7 @@ function handleStripeRedirect() {
   window.history.replaceState({}, "", url);
 
   if (subbed === "1") {
+    track("Subscribed");
     // Stripe webhooks are usually delivered within a few seconds, but
     // poll /api/me for up to ~12s so the badge appears reliably.
     let attempts = 0;
@@ -4471,16 +4462,80 @@ async function requireAuth(intent) {
 }
 
 const INTENT_COPY = {
-  portfolio: "Sign in to track your portfolio across devices. Free account also unlocks unlimited searches and watchlist sync.",
-  watchlist: "Sign in to sync your watchlist across devices. Free account also unlocks unlimited searches and portfolio tracking.",
+  portfolio: "Sign in to keep your portfolio on every device. It's free.",
+  watchlist: "Sign in to keep your watchlist on every device. It's free.",
   publish:   "Sign in to publish your portfolio to the public leaderboard.",
-  default:   "Sign in for unlimited searches, portfolio tracking, and watchlist sync.",
+  default:   "Sign in to look up 8 stocks a day and keep a portfolio and watchlist. It's free.",
 };
+
+// Google refuses to sign anyone in from a browser built into another app, and
+// that is where most people who tap an ad land. Same list as app.py.
+const IN_APP_BROWSER = /Instagram|FBAN|FBAV|FB_IAB|musical_ly|BytedanceWebview|TikTok|trill_|Snapchat|Twitter for|LinkedInApp|Pinterest\/|\[Pinterest|Line\/|MicroMessenger|; wv\)/;
+
+// The one way into Google sign-in. Comes back to this page, hash included,
+// unless told to go somewhere else afterwards.
+function signInWithGoogle(next) {
+  const back = next || window.location.pathname + window.location.search + window.location.hash;
+  if (IN_APP_BROWSER.test(navigator.userAgent)) { showOpenInBrowser(back); return; }
+  track("Sign-in started");
+  window.location.href = `/auth/login?next=${encodeURIComponent(back)}`;
+}
+
+function showOpenInBrowser(back) {
+  const link = new URL(back, window.location.origin);
+  // Keep the ad's name on the link, so a sign-up in the next browser still counts for it.
+  const from = visitFrom();
+  if (from !== "direct" && !link.searchParams.has("utm_source")) link.searchParams.set("utm_source", from);
+  const browser = /iPhone|iPad|iPod/.test(navigator.userAgent) ? "Safari" : "Chrome";
+  showSignInModal("default");
+  $("signInIntent").textContent = `Open VALUS in ${browser} to sign in.`;
+  $("signInBrowserText").textContent =
+    `Google does not allow signing in from inside another app. Copy this link and paste it into ${browser}.`;
+  const field = $("signInBrowserLink"), copy = $("signInBrowserCopy");
+  field.value = link.href;
+  field.onclick = () => field.select();
+  copy.onclick = async () => {
+    let done = false;
+    try { await navigator.clipboard.writeText(field.value); done = true; }
+    catch (e) { field.focus(); field.setSelectionRange(0, field.value.length); try { done = document.execCommand("copy"); } catch (_) {} }
+    showToast(done ? `Link copied. Paste it into ${browser}.` : "Press and hold the link to copy it.", done ? "success" : "info");
+  };
+  $("signInDetail").classList.add("hidden");
+  $("signInBrowser").classList.remove("hidden");
+  $("googleSignInBtn").classList.add("hidden");
+  $("signInNotConfigured").classList.add("hidden");
+  track("Sign-in needs browser");
+}
+
+// ── Counting visits that turn into something ───────────────────────────────
+// Totals only, through Vercel Web Analytics: what happened, and the ad or site
+// the visit came from. Never who, and never which stock.
+function visitFrom() {
+  let from = "";
+  try { from = sessionStorage.getItem("valus.from") || ""; } catch (e) {}
+  if (!from) {
+    from = new URLSearchParams(window.location.search).get("utm_source") || "";
+    try {
+      const host = document.referrer ? new URL(document.referrer).hostname : "";
+      if (!from && host && host !== window.location.hostname && host !== "accounts.google.com") from = host;
+    } catch (e) {}
+    from = from.toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 40) || "direct";
+    try { sessionStorage.setItem("valus.from", from); } catch (e) {}
+  }
+  return from;
+}
+
+function track(name, data) {
+  try { if (window.va) window.va("event", { name, data: { ...(data || {}), from: visitFrom() } }); } catch (e) {}
+}
 
 function showSignInModal(intent) {
   const modal = $("signInModal");
   if (!modal) return;
   $("signInIntent").textContent = INTENT_COPY[intent] || INTENT_COPY.default;
+  $("signInDetail").classList.remove("hidden");
+  $("signInBrowser").classList.add("hidden");
+  $("googleSignInBtn").classList.remove("hidden");
   // If OAuth isn't configured on this deploy, dim the Google button and
   // surface a clear explainer instead of a confusing redirect.
   const notConfigured = $("signInNotConfigured");
@@ -4587,11 +4642,8 @@ const I18N = {
     "nav.back": "Volver a la investigación",
     "nav.backSearch": "Volver a la búsqueda",
     "nav.backStocks": "Volver a las acciones",
-    "onb.title": "¿Primera vez aquí? Léelo en 20 segundos.",
-    "onb.text": "VALUS estima el <strong>valor justo</strong> de cada acción con un modelo de <strong>flujo de caja descontado (DCF)</strong> a 10 años, proyectando los flujos futuros al presente y dividiéndolos entre el número de acciones. Compáralo con el precio de mercado y obtienes un <strong>margen de seguridad</strong> (MOS). Cuanto mayor sea el descuento, mejor será la <strong>calificación A-F</strong>.",
-    "onb.gotit": "Entendido",
     "hero.title": "¿Cuánto vale realmente esta&nbsp;acción?",
-    "hero.subtitle": "Escribe un ticker. VALUS estima un rango de valor justo a partir del flujo de caja de la empresa, lo compara con el precio de hoy y muestra cada supuesto que hay detrás.",
+    "hero.subtitle": "La prueba de realidad para el boom de la IA. Escribe cualquier ticker y mira cuánto parece valer el negocio y qué tienes que creer para pagar el precio de hoy.",
     "home.compare": "Comparar dos o tres acciones",
     "spec.name": "Empresa de ejemplo",
     "spec.tag": "Cómo leer un resultado",
@@ -4623,17 +4675,14 @@ const I18N = {
     "compare.phA": "Ticker 1, p. ej. AAPL",
     "compare.phB": "Ticker 2, p. ej. MSFT",
     "compare.phC": "Ticker 3 (opcional)",
-    "plus.intro": "Desbloquea el kit institucional por <strong>$2 / mes</strong>.",
-    "plus.perk1": "<strong>Búsquedas ilimitadas.</strong> Sin límite diario en ningún ticker.",
-    "plus.perk2": "<strong>Análisis de escenarios</strong>: valor justo ponderado bajista / base / alcista.",
-    "plus.perk3": "<strong>Operaciones de insiders</strong>: informes Form 4 para cada ticker.",
-    "plus.perk4": "<strong>Historial de valoración de 5 años</strong>: repaso del VI del modelo vs precio de mercado.",
-    "plus.perk5": "<strong>Publicar en la clasificación</strong>: presume de tus selecciones infravaloradas.",
-    "plus.perk6": "<strong>Actualización prioritaria de datos</strong>: cachés más frescas en cada análisis.",
+    "plus.intro": "Todo lo que hay en la página de una acción es gratis. VALUS+ quita los límites por <strong>$2 al mes</strong>.",
+    "plus.perk1": "<strong>Búsquedas ilimitadas.</strong> Una cuenta gratuita puede agotarse tras 8 acciones al día.",
+    "plus.perk2": "<strong>Carteras ilimitadas.</strong> Una cuenta gratuita tiene 3.",
     "plus.cta": "VALUS+, Ilimitado por $2/mes",
     "plus.fineprint": "Pago seguro vía Stripe. Cancela cuando quieras; tu acceso continúa hasta el final del período de facturación actual.",
-    "signin.detail": "VALUS es gratis sin necesidad de cuenta: busca cualquier acción, mueve los controles del DCF y explora la clasificación, todo sin iniciar sesión. Inicia sesión solo cuando quieras guardar una cartera entre dispositivos o publicar en la clasificación pública.",
+    "signin.detail": "También puedes usar VALUS sin cuenta. Los invitados tienen 5 búsquedas gratis al día.",
     "signin.google": "Continuar con Google",
+    "signin.copy": "Copiar enlace",
     "etf.52wHigh": "Máx. 52 sem.",
     "etf.52wLow": "Mín. 52 sem.",
     "etf.ytd": "Rentab. YTD",
@@ -4661,6 +4710,12 @@ const I18N = {
     "tab.valuation": "Valoración",
     "tab.company": "Empresa",
     "tab.news": "Noticias",
+    "sanity.title": "La prueba de realidad",
+    "sanity.missing": "Lo que VALUS no cuenta",
+    "sanity.try": "Probar estos números",
+    "sanity.now": "Hoy",
+    "sanity.valus": "VALUS espera",
+    "sanity.price": "El precio exige",
     "sheet.title": "Lo que tienes que creer",
     "sheet.lead": "Cuatro números deciden cuánto vale esta empresa. Cambia el que quieras.",
     "sheet.valus": "VALUS dice que vale",
@@ -4759,11 +4814,8 @@ const I18N = {
     "nav.back": "返回研究",
     "nav.backSearch": "返回搜索",
     "nav.backStocks": "返回股票",
-    "onb.title": "第一次来？20 秒读懂。",
-    "onb.text": "VALUS 用 10 年期<strong>现金流折现（DCF）</strong>模型估算每只股票的<strong>合理价值</strong>，把未来现金折算到今天再除以股本。将其与市场价格比较，就得到<strong>安全边际</strong>（MOS）。折价越大，<strong>A-F 评级</strong>越高。",
-    "onb.gotit": "知道了",
     "hero.title": "这只股票到&#8288;底值多少钱？",
-    "hero.subtitle": "输入股票代码。VALUS 会根据公司的现金流估算一个合理价值区间，与今天的价格对比，并展示背后的每一个假设。",
+    "hero.subtitle": "给 AI 热潮做一次理性检查。输入任意股票代码，看看这家公司大概值多少钱，以及按今天的价格买入需要相信什么。",
     "home.compare": "对比两到三只股票",
     "spec.name": "示例公司",
     "spec.tag": "如何解读结果",
@@ -4795,17 +4847,14 @@ const I18N = {
     "compare.phA": "代码 1，如 AAPL",
     "compare.phB": "代码 2，如 MSFT",
     "compare.phC": "代码 3（可选）",
-    "plus.intro": "以 <strong>$2 / 月</strong> 解锁机构级工具箱。",
-    "plus.perk1": "<strong>无限搜索。</strong> 任何代码均无每日上限。",
-    "plus.perk2": "<strong>情景分析</strong>：看跌 / 基准 / 看涨加权合理价值。",
-    "plus.perk3": "<strong>内部人交易</strong>：每只代码的 Form 4 申报。",
-    "plus.perk4": "<strong>5 年估值历史</strong>：模型内在价值 vs 市场价格回放。",
-    "plus.perk5": "<strong>发布到排行榜</strong>：秀出你低估的选股。",
-    "plus.perk6": "<strong>数据优先刷新</strong>：每次分析都有更新的缓存。",
+    "plus.intro": "股票页面上的所有内容都免费。VALUS+ 每月 <strong>$2</strong>，取消使用上限。",
+    "plus.perk1": "<strong>无限搜索。</strong>免费账户每天查 8 只股票后可能达到上限。",
+    "plus.perk2": "<strong>无限投资组合。</strong>免费账户最多 3 个。",
     "plus.cta": "VALUS+，每月 $2 无限使用",
     "plus.fineprint": "通过 Stripe 安全付款。随时取消；你的权限会持续到当前计费周期结束。",
-    "signin.detail": "VALUS 无需账户即可免费使用：搜索任意股票、拖动 DCF 滑块、浏览排行榜，全部无需登录。仅当你想跨设备保存组合或发布到公开排行榜时才需登录。",
+    "signin.detail": "不登录也可以使用 VALUS。访客每天有 5 次免费搜索。",
     "signin.google": "使用 Google 继续",
+    "signin.copy": "复制链接",
     "etf.52wHigh": "52 周最高",
     "etf.52wLow": "52 周最低",
     "etf.ytd": "年初至今",
@@ -4833,6 +4882,12 @@ const I18N = {
     "tab.valuation": "估值",
     "tab.company": "公司",
     "tab.news": "新闻",
+    "sanity.title": "理性检查",
+    "sanity.missing": "VALUS 没有计入什么",
+    "sanity.try": "试试这些数字",
+    "sanity.now": "现在",
+    "sanity.valus": "VALUS 预期",
+    "sanity.price": "价格所需",
     "sheet.title": "你需要相信什么",
     "sheet.lead": "四个数字决定这家公司值多少钱，每一个都可以改。",
     "sheet.valus": "VALUS 认为它值",
@@ -5296,14 +5351,7 @@ function setupAuthControl() {
   if (signInBtn) signInBtn.onclick = () => showSignInModal("default");
   if (googleBtn) googleBtn.onclick = () => {
     if (!_AUTH_CONFIGURED) return;
-    // Preserve the current URL, including the hash, so the user lands
-    // back on the same page after the Google round-trip.  Without the
-    // hash, signing in from the Leaderboard or another non-search view would dump
-    // the user on the search hero.
-    const next = encodeURIComponent(
-      window.location.pathname + window.location.search + window.location.hash
-    );
-    window.location.href = `/auth/login?next=${next}`;
+    signInWithGoogle();
   };
   if (avatar && menu) {
     avatar.onclick = (e) => {
@@ -5485,8 +5533,20 @@ function setupAuthControl() {
     }
   }
 
-  // After OAuth roundtrip, URL has ?auth_ok=1, replay any pending intent
-  if (window.location.search.includes("auth_ok=1")) {
+  // The server sent a sign-in back because this is another app's browser.
+  const _openIn = new URLSearchParams(window.location.search).get("open_in");
+  if (_openIn) {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("open_in");
+    window.history.replaceState({}, "", url);
+    showOpenInBrowser(_openIn === "subscribe" ? "/subscribe" : url.pathname + url.search + url.hash);
+  }
+
+  // After OAuth roundtrip, URL has ?auth_ok=1 (or =new for a first sign-in),
+  // replay any pending intent
+  const _authOk = new URLSearchParams(window.location.search).get("auth_ok");
+  if (_authOk) {
+    track(_authOk === "new" ? "Signed up" : "Signed in");
     // Strip the marker from the URL but keep the rest
     const url = new URL(window.location.href);
     url.searchParams.delete("auth_ok");
@@ -6173,6 +6233,7 @@ function pushTickerToURL(ticker) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  visitFrom();   // note the ad or site now, before moving around loses it
   setupBrandHome();
   setupStorageWarnBanner();
   setupSearch();
@@ -6185,7 +6246,6 @@ document.addEventListener("DOMContentLoaded", () => {
   setupTickerTabs();
   setupTierGlossary();
   setupModalDismiss();
-  setupOnboardingCallout();
   setupSharePortfolio();
   setupSubmitToLeaderboard();
   setupLeaderboard();

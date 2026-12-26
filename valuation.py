@@ -36,7 +36,7 @@ import math
 
 import numpy as np
 
-MODEL_VERSION = "3.0"
+MODEL_VERSION = "3.1"
 
 YEARS = 10
 HOLD_YEARS = 5          # growth holds this long before it starts to fade
@@ -83,6 +83,10 @@ TYPICAL_SALES_TO_CAPITAL = {
 # Growth ceilings where physics or regulation gets in the way.
 SECTOR_GROWTH_CAP = {"utilities": 0.08, "energy": 0.12, "basic materials": 0.12,
                      "real estate": 0.12}
+# When no growth rate explains a price, the fairest next question is whether a far
+# more profitable business would. Thirty cents of operating profit from each dollar
+# of sales is close to what Apple makes.
+GREAT_MARGIN = 0.30
 CYCLICAL = {"energy", "basic materials"}
 CYCLICAL_INDUSTRIES = ("airline", "auto manufacturer", "steel", "shipping",
                        "homebuild", "residential construction")
@@ -269,6 +273,47 @@ def implied_growth(facts, base, price):
         else:
             hi = mid
     return (lo + hi) / 2
+
+
+def price_needs(facts, base, price):
+    """
+    What has to come true for today's price to be right, or None when nothing in
+    the model gets there.
+
+    Growth alone is tried first. When that is not enough the company is also given
+    GREAT_MARGIN, so the answer is the strongest fair case for the price and not a
+    figure picked to look silly.
+    """
+    if not price or price <= 0:
+        return None
+    a, moved, g = dict(base), ["growth"], implied_growth(facts, base, price)
+    if g is None:
+        if facts["method"] != "cash_flow" or base["margin"] >= GREAT_MARGIN \
+                or run(facts, base)["raw_value"] >= price:
+            return None
+        great = {**base, "margin": GREAT_MARGIN}
+        if run(facts, great)["raw_value"] >= price:
+            # Better margins do it with no extra growth. Find how much better.
+            lo, hi = base["margin"], GREAT_MARGIN
+            for _ in range(60):
+                mid = (lo + hi) / 2
+                if run(facts, {**base, "margin": mid})["raw_value"] < price:
+                    lo = mid
+                else:
+                    hi = mid
+            a, moved, g = {**base, "margin": hi}, ["margin"], base["growth"]
+        else:
+            a, moved, g = great, ["growth", "margin"], implied_growth(facts, great, price)
+        if g is None:
+            return None
+    a["growth"] = g
+    out = {"assumptions": a, "moved": moved}
+    if facts["method"] == "cash_flow":
+        ours, need = run(facts, base)["years"][-1], run(facts, a)["years"][-1]
+        out.update(sales_now=facts["revenue"], margin_now=facts["margin_now"],
+                   sales_year_ten=ours["sales"], sales_year_ten_needed=need["sales"],
+                   profit_year_ten_needed=need["profit"])
+    return out
 
 
 # ── Choosing the assumptions ────────────────────────────────────────────────
@@ -533,33 +578,46 @@ def build(d):
 # ── Putting it together ─────────────────────────────────────────────────────
 
 def _confidence(d, built, low, high, value):
-    """How far to trust the estimate, and the reasons in plain words."""
-    f, notes, score = built["facts"], [], 100
+    """
+    How far to trust the estimate, with the reasons twice: a full sentence each,
+    and a few words each with the heaviest first.
+    """
+    f, notes, lost = built["facts"], [], []
+
+    def lose(points, short, note=None):
+        lost.append((points, short))
+        if note:
+            notes.append(note)
+
+    now, target = f["margin_now"], built["base"]["margin"]
     years = len(_clean(d.get("revenue_history") if f["method"] == "cash_flow" else d.get("roe_history")))
     if years < 3:
-        score -= 20
-        notes.append("Fewer than three years of accounts to go on.")
-    if f["survival"] < 1 or f["margin_now"] < 0.02:
-        score -= 45
+        lose(20, "Fewer than three years of accounts", "Fewer than three years of accounts to go on.")
+    if f["survival"] < 1 or now < 0.02:
+        lose(45, "It does not make a solid profit yet")
+    elif f["method"] == "cash_flow" and target >= 2 * now and target - now >= 0.03:
+        # Worth 9% margins only if it gets there. Today it does not.
+        lose(20, "The estimate already assumes its profit margin doubles or more",
+             f"The estimate already assumes its profit margin rises from {now:.1%} to {target:.1%}.")
     if not _clean(d.get("analyst_revenue_growth")) and f["method"] == "cash_flow":
-        score -= 10
-        notes.append("No analyst sales forecasts to check the growth rate against.")
+        lose(10, "No analyst sales forecasts to check against",
+             "No analyst sales forecasts to check the growth rate against.")
     width = (high - low) / value if value > 0 else 9.0
     if width > 0.95:
-        score -= 55
-        notes.append("Small changes in the assumptions move this estimate a lot.")
+        lose(55, "Small changes move the estimate a lot", "Small changes in the assumptions move this estimate a lot.")
     elif width > 0.60:
-        score -= 25
-        notes.append("The range is wide, so lean on the range and not the single number.")
+        lose(25, "The range is wide", "The range is wide, so lean on the range and not the single number.")
     price = _num(d.get("price"))
-    if price and value > 0 and not 0.4 < value / price < 2.5:
+    if price and value > 0 and not 0.5 < value / price < 2.0:
         # The market can be wrong, but by this much it more often knows
         # something the accounts do not show yet.
-        score -= 25
-        notes.append("The price is far from this estimate. Investors may be counting on something "
-                     "that is not in the accounts yet, such as a new business.")
+        far = not 0.25 < value / price < 4.0
+        lose(40 if far else 25, "The price is a long way from what the accounts show",
+             "The price is far from this estimate. Investors may be counting on something "
+             "that is not in the accounts yet, such as a new business.")
+    score = 100 - sum(p for p, _ in lost)
     level = "high" if score >= 80 else "moderate" if score >= 50 else "low"
-    return level, notes
+    return level, notes, [short for _, short in sorted(lost, key=lambda x: -x[0])]
 
 
 def value_company(d, overrides=None):
@@ -587,7 +645,7 @@ def value_company(d, overrides=None):
                 "rate": built["rate"], "method": f["method"], "version": MODEL_VERSION}
     low, high = run(f, _case(base, miss, -CASE_STEP)), run(f, _case(base, miss, CASE_STEP))
     sim = simulate(f, base, miss, price)
-    level, cnotes = _confidence(d, built, low["value"], high["value"], mid["value"])
+    level, cnotes, short = _confidence(d, built, low["value"], high["value"], mid["value"])
     total = mid["pv_cash"] + mid["pv_terminal"] + (f["book"] if f["method"] == "book_value" else 0.0)
     ig = implied_growth(f, base, price)
     out = {
@@ -596,7 +654,8 @@ def value_company(d, overrides=None):
         "assumptions": base, "typical_miss": miss, "facts": f,
         "cases": {"low": low, "base": mid, "high": high},
         "simulation": sim, "implied_growth": ig,
-        "confidence": level, "notes": built["notes"] + cnotes,
+        "price_needs": price_needs(f, base, price),
+        "confidence": level, "confidence_reasons": short, "notes": built["notes"] + cnotes,
         "why": built["why"], "rate": built["rate"], "changed": sorted(changed),
         "default_assumptions": built.get("default_base", base),
         "terminal_share": mid["pv_terminal"] / total if total > 0 else None,

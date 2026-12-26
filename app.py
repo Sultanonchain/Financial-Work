@@ -109,7 +109,7 @@ LYNCH_ENABLED = os.environ.get("LYNCH_ENABLED", "").strip().lower() in ("1", "tr
 def _inject_asset_version():
     # lynch_enabled reaches every template, so the Lynch tab and card are not
     # rendered at all when off rather than rendered-and-hidden.
-    return {"asset_v": _ASSET_VERSION, "lynch_enabled": LYNCH_ENABLED}
+    return {"asset_v": _ASSET_VERSION, "lynch_enabled": LYNCH_ENABLED, "share_base": _site_url}
 
 # Cookie session signing.
 #   - In production (Vercel) we REFUSE to start without SECRET_KEY. Each
@@ -258,7 +258,6 @@ def kv_set(key, value, ttl=None):
 
 # ── Rate limiting, uses Redis when available, falls back to memory ────
 from flask_limiter import Limiter
-from flask_limiter.util import get_remote_address
 
 def _rate_limit_key():
     """Per-user counting when signed in, per-IP for anonymous."""
@@ -269,7 +268,9 @@ def _rate_limit_key():
             return f"user:{email}"
     except Exception:
         pass
-    return f"ip:{get_remote_address()}"
+    # The visitor's own address, not the hosting proxy's: counting the proxy
+    # would put every guest on the site in one bucket.
+    return f"ip:{_client_ip(request)}"
 
 def _is_signed_in():
     try:
@@ -277,28 +278,30 @@ def _is_signed_in():
     except Exception:
         return False
 
-# Dynamic limits, signed-in users get 3-5x more than anonymous
+# Dynamic limits. A guest is counted by address, and a phone network can put
+# hundreds of people behind one, so these only stop runaway programs. What one
+# guest may look up in a day is set by ANON_SEARCH_LIMIT.
 def limit_analyze():
-    return "40 per minute; 300 per day" if _is_signed_in() else "10 per minute; 50 per day"
+    return "40 per minute; 300 per day" if _is_signed_in() else "40 per minute; 600 per day"
 def limit_discover():
-    return "30 per minute; 500 per day" if _is_signed_in() else "10 per minute; 100 per day"
+    return "30 per minute; 500 per day" if _is_signed_in() else "20 per minute; 300 per day"
 def limit_medium():
-    return "60 per minute; 1000 per day" if _is_signed_in() else "20 per minute; 200 per day"
+    return "60 per minute; 1000 per day" if _is_signed_in() else "120 per minute; 3000 per day"
 def limit_light():
-    return "120 per minute; 2000 per day" if _is_signed_in() else "30 per minute; 300 per day"
+    return "120 per minute; 2000 per day" if _is_signed_in() else "240 per minute; 8000 per day"
 def limit_default():
     # Backstop for every route without an explicit decorator.  Generous enough
     # that no legitimate session notices, tight enough that an unauthenticated
     # client cannot sit on an expensive endpoint (/api/leaderboard fans out to
     # thousands of Redis round-trips per call).  default_limits used to be
     # empty, which left 24 /api/ routes uncapped.
-    return "240 per minute; 6000 per day" if _is_signed_in() else "90 per minute; 1500 per day"
+    return "240 per minute; 6000 per day" if _is_signed_in() else "400 per minute; 20000 per day"
 def limit_valuations():
     # Batched read endpoint: the Investor Hub MOS column fires several small
     # POSTs per investor view (one per 5-ticker batch).  Give it more headroom
     # than the generic medium bucket so clicking through a few funds doesn't
     # trip a 429 and blank the column.
-    return "120 per minute; 3000 per day" if _is_signed_in() else "40 per minute; 400 per day"
+    return "120 per minute; 3000 per day" if _is_signed_in() else "80 per minute; 1500 per day"
 
 _limiter_storage = _kv_url if _kv else None
 limiter = Limiter(
@@ -370,6 +373,7 @@ if _STRIPE_CONFIGURED:
 # Shape: { "status": "active", "customer_id": "cus_…", "subscription_id":
 # "sub_…", "current_period_end": 1700000000, "since": 1690000000 }
 SUBSCRIPTION_KEY_FMT = "valus:plus:{sub}"
+JOINED_KEY_FMT       = "valus:joined:{sub}"     # the day an account first signed in
 _SUBSCRIPTION_MEM = {}  # local-dev fallback when KV absent
 
 # VALUS_PLUS_EMAILS: comma-separated emails treated as VALUS+ without a real
@@ -4229,14 +4233,16 @@ def handle_rate_limit(e):
                         "message": "Too many requests in a short time. Wait a minute and try again."}), 429
     return jsonify({
         "error": "rate_limited",
-        "message": "You've hit the free limit. Sign in to get more free lookups and unlock full access.",
+        "message": "That was a lot of requests in a short time. Wait a minute and try again.",
         "login_url": "/auth/login",
     }), 429
 
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    # A shared /?t=TSLA link should name the stock in its preview.
+    t = (request.args.get("t") or "").strip().upper()
+    return render_template("index.html", shared=t if re.fullmatch(r"[A-Z0-9][A-Z0-9.\-]{0,9}", t) else None)
 
 
 # AI assistants fetch pages for a person who is asking about a stock right now,
@@ -4553,8 +4559,40 @@ def _keep_session_alive():
         session.permanent = True
 
 
+# Browsers built into other apps. Google refuses to sign anyone in from one
+# (disallowed_useragent), and most people who tap an ad arrive in one.
+_IN_APP_BROWSER = re.compile(
+    r"Instagram|FBAN|FBAV|FB_IAB|musical_ly|BytedanceWebview|TikTok|trill_|Snapchat|"
+    r"Twitter for|LinkedInApp|Pinterest/|\[Pinterest|Line/|MicroMessenger|; wv\)")
+
+
+def _add_query(url, param):
+    """Add a parameter in front of any #fragment, which hash routing needs intact."""
+    base, _, frag = url.partition("#")
+    return f"{base}{'&' if '?' in base else '?'}{param}" + (f"#{frag}" if frag else "")
+
+
+def _is_first_sign_in(sub):
+    """True once per account, so sign-ups can be counted apart from returns.
+    Accounts from before this was recorded are known by what they have saved."""
+    if not _kv:
+        return False
+    try:
+        if not _kv.set(JOINED_KEY_FMT.format(sub=sub), _et_now().date().isoformat(), nx=True):
+            return False
+        return not _kv.exists(*(f.format(sub=sub) for f in (
+            PORTFOLIO_KEY_FMT, WATCHLIST_KEY_FMT, RECENT_KEY_FMT, SUBSCRIPTION_KEY_FMT)))
+    except Exception:
+        return False
+
+
 @app.route("/auth/login")
 def auth_login():
+    if _IN_APP_BROWSER.search(request.headers.get("User-Agent") or ""):
+        # Send them back to where they were, with a note on how to carry on.
+        back = _safe_next(request.args.get("next", "/"))
+        paying = back.startswith("/subscribe")
+        return redirect(_add_query("/" if paying else back, "open_in=" + ("subscribe" if paying else "browser")))
     if not _GOOGLE_CONFIGURED or not _oauth:
         return jsonify({
             "error": "Google OAuth not configured on this deployment.",
@@ -4596,18 +4634,9 @@ def auth_callback():
         }
         session.permanent = True
         next_url = _safe_next(session.pop("auth_next", "/"))
-        # Insert auth_ok=1 into the query string, NOT into the URL fragment.
-        # If the user was on /#leaderboard when they signed in, naive
-        # concatenation would produce "/#leaderboard?auth_ok=1" which the
-        # browser treats as part of the fragment and breaks our hash-routing.
-        if "#" in next_url:
-            base, frag = next_url.split("#", 1)
-            sep = "&" if "?" in base else "?"
-            redirect_to = f"{base}{sep}auth_ok=1#{frag}"
-        else:
-            sep = "&" if "?" in next_url else "?"
-            redirect_to = f"{next_url}{sep}auth_ok=1"
-        return redirect(redirect_to)
+        # "new" the first time an account is seen, so the page can count sign-ups.
+        first = _is_first_sign_in(userinfo["sub"])
+        return redirect(_add_query(next_url, "auth_ok=" + ("new" if first else "1")))
     except Exception as e:
         # Log the full traceback so prod can diagnose. Common causes:
         # - SECRET_KEY mismatch between instances → state validation fails
@@ -4672,6 +4701,7 @@ def account_delete():
             WATCHLIST_KEY_FMT.format(sub=sub),
             RECENT_KEY_FMT.format(sub=sub),
             SUBSCRIPTION_KEY_FMT.format(sub=sub),
+            JOINED_KEY_FMT.format(sub=sub),
         ):
             try:
                 removed["kv_keys"] += int(_kv.delete(key) or 0)
@@ -5572,12 +5602,16 @@ def _seconds_until_next_market_open() -> int:
     return max(int((target - now_et).total_seconds()), 60)
 
 # ── Daily search limits ───────────────────────────────────────────────────
-# Anonymous (no Google sign-in): 5 unique tickers per IP per ET-day.
-# Signed-in (free):              10 unique tickers per user.sub per ET-day.
-# Premium (future):              unlimited.
+# Guest (not signed in): 5 unique tickers per browser per ET-day, and no more
+#                        than ANON_ADDRESS_LIMIT from one address.
+# Signed-in (free):      8 unique tickers per user.sub per ET-day.
+# VALUS+:                unlimited.
 # Re-fetching a ticker already searched today doesn't double-count.
 # Counter resets at midnight Eastern.
-ANON_SEARCH_LIMIT      = 5     # guest, per IP, per ET-day
+ANON_SEARCH_LIMIT      = 5     # guest, per browser, per ET-day
+# Phone networks put many people behind one address, so an address gets far more
+# than one guest does. It is only there to cap what clearing cookies can cost.
+ANON_ADDRESS_LIMIT     = int(os.environ.get("ANON_ADDRESS_LIMIT") or 60)
 SIGNED_IN_SEARCH_LIMIT = 8     # free signed-in user, per Google sub, per ET-day
 # VALUS+ subscribers: unlimited (gated by is_valus_plus(user)).
 _SEARCH_LIMIT_MEM: dict = {}  # in-memory fallback when _kv is unavailable
@@ -5604,6 +5638,18 @@ def _searches_today(scope: str, ident: str) -> set:
             pass
     return set(_SEARCH_LIMIT_MEM.get(key, []))
 
+def _guest_searches() -> set:
+    """What this browser has looked up today, kept in its own signed cookie."""
+    rec = session.get("guest")
+    if isinstance(rec, dict) and rec.get("day") == _et_now().date().isoformat():
+        return set(rec.get("seen") or [])
+    return set()
+
+def _record_guest_search(req, ticker: str) -> None:
+    session["guest"] = {"day": _et_now().date().isoformat(),
+                        "seen": sorted(_guest_searches() | {ticker})}
+    _record_search("anon", _client_ip(req), ticker)
+
 def _record_search(scope: str, ident: str, ticker: str) -> None:
     key = _search_key(scope, ident)
     seen = _searches_today(scope, ident)
@@ -5623,7 +5669,8 @@ def _check_anon_search_limit(req, ticker: str, commit: bool = True):
     """Returns None to allow, or (response, status) tuple to block.
 
     Policy:
-      • Anonymous (no account): ANON_SEARCH_LIMIT (5) unique tickers per IP / ET-day.
+      • Guest (no account):     ANON_SEARCH_LIMIT (5) unique tickers per browser / ET-day,
+                                and ANON_ADDRESS_LIMIT for everyone at one address together.
       • Free signed-in user:    SIGNED_IN_SEARCH_LIMIT (8) unique tickers per user / ET-day.
       • VALUS+ subscriber:      unlimited.
       • Internal callers (Discover treemap, hourly cron warm-up): bypass.
@@ -5654,7 +5701,6 @@ def _check_anon_search_limit(req, ticker: str, commit: bool = True):
         )
     else:
         scope = "anon"
-        ident = _client_ip(req)
         limit = ANON_SEARCH_LIMIT
         error_code = "search_limit_anon"
         message = (
@@ -5663,12 +5709,20 @@ def _check_anon_search_limit(req, ticker: str, commit: bool = True):
             f"VALUS+ for unlimited, $2/month."
         )
 
-    seen = _searches_today(scope, ident)
+    seen = _searches_today(scope, ident) if scope == "user" else _guest_searches()
     if ticker in seen:
         return None  # already counted today, re-fetch is free
+    shared = False
+    if scope == "anon" and len(seen) < limit:
+        nearby = _searches_today("anon", _client_ip(req))
+        if ticker not in nearby and len(nearby) >= ANON_ADDRESS_LIMIT:
+            shared, seen, limit = True, nearby, ANON_ADDRESS_LIMIT
+            message = ("A lot of people on your network have used VALUS today. Sign in for "
+                       f"{SIGNED_IN_SEARCH_LIMIT} free searches of your own.")
     if len(seen) >= limit:
         return (jsonify({
             "error":   error_code,
+            "shared_network": shared,
             "limit":   limit,
             "used":    len(seen),
             "message": message,
@@ -5680,7 +5734,7 @@ def _check_anon_search_limit(req, ticker: str, commit: bool = True):
     # analysis actually succeeded.  Charging first is how a typo cost a user
     # one of five daily lookups.
     if commit:
-        _record_search(scope, ident, ticker)
+        _record_search(scope, ident, ticker) if scope == "user" else _record_guest_search(req, ticker)
     return None
 
 
@@ -5697,7 +5751,7 @@ def _commit_search(req, ticker: str) -> None:
         if user.get("sub"):
             _record_search("user", user["sub"], ticker)
         else:
-            _record_search("anon", _client_ip(req), ticker)
+            _record_guest_search(req, ticker)
     # Popularity tracking. Deliberately after success: a ticker that 404s is
     # not something to advertise on the homepage.
     try:
@@ -6025,7 +6079,10 @@ def _analyze_cache_key(ticker, args):
     # should have bumped this and didn't.
     #
     # v8 is the single-model rewrite (valuation.py). Every number changed.
-    return f"valus:analyze:v8:{ticker}|{relevant}"
+    #
+    # v9 carries what the price needs, what is not counted and the stricter
+    # confidence label. No value changed, but some verdicts did.
+    return f"valus:analyze:v9:{ticker}|{relevant}"
 
 def _analyze_cache_get(key):
     # 1. Check Redis first (shared across all Vercel instances)
@@ -7845,6 +7902,49 @@ def _assumption_overrides(args):
     return out
 
 
+# What a price may be counting on that no accounts show yet. Only for companies
+# where it is the whole argument; everyone else gets the general sentence.
+_NOT_COUNTED = {
+    "TSLA": "robotaxis and humanoid robots",
+}
+
+
+def _not_counted(ticker, price, high, confidence):
+    """What the estimate leaves out, for a price above the range that rests on it."""
+    if not price or high is None or price <= high:
+        return None
+    what = _NOT_COUNTED.get((ticker or "").upper()) or ("new products" if confidence == "low" else None)
+    if not what:
+        return None
+    return (f"VALUS counts the business in the accounts today. It does not count what {what} "
+            "might earn one day. If you believe in that, a higher price can make sense.")
+
+
+def _grow_words(g):
+    return f"growth of {g * 100:.1f}%" if g >= 0 else f"a fall of {-g * 100:.1f}%"
+
+
+def _price_needs_text(engine):
+    """What today's price needs, in one or two sentences. None if nothing in the model gets there."""
+    need = engine.get("price_needs") if engine else None
+    if not need:
+        return None
+    a, ours, pc = need["assumptions"], engine["assumptions"], (lambda v: f"{v * 100:.1f}%")
+    what = "sales" if engine["method"] == "cash_flow" else "book value"
+    if need["moved"] == ["growth"]:
+        if a["growth"] < 0:
+            verb = "shrink" if what == "sales" else "shrinks"
+            return (f"Today's price makes sense even if {what} {verb} {pc(-a['growth'])} a year for five years. "
+                    f"VALUS expects {_grow_words(ours['growth'])}.")
+        return (f"Today's price needs {what} to grow {pc(a['growth'])} a year for five years. "
+                f"VALUS expects {pc(ours['growth']) if ours['growth'] >= 0 else _grow_words(ours['growth'])}.")
+    if need["moved"] == ["margin"]:
+        return (f"Today's price needs a profit margin of {pc(a['margin'])}. "
+                f"VALUS expects {pc(ours['margin'])}, and it is {pc(need['margin_now'])} today.")
+    return (f"Today's price needs sales to grow {pc(a['growth'])} a year for five years and a profit margin "
+            f"of {pc(a['margin'])}. VALUS expects {pc(ours['growth'])} and {pc(ours['margin'])}.")
+
+
 def _run_engine(inputs, overrides=None):
     try:
         return valuation.value_company(inputs, overrides)
@@ -7914,8 +8014,9 @@ def _verdict_summary(ticker, engine, priced_for, price, iv, lo, hi, analyst_targ
                    else f"needs about {ig:.1f}% a year, with everything else the same."))
         elif iv is not None and iv < price:
             reasons.append(
-                f"VALUS expects {what} to grow about {g:.1f}% a year for five years. No growth rate "
-                "in the model gets to today's price without higher profit margins or lower risk too.")
+                _price_needs_text(engine)
+                or f"VALUS expects {what} to grow about {g:.1f}% a year for five years. No growth rate "
+                   "in the model gets to today's price without higher profit margins or lower risk too.")
         reasons.append(
             f"With cautious to hopeful assumptions it is worth {_money(lo)} to {_money(hi)}. "
             f"At {_money(price)}, the price is "
@@ -7962,9 +8063,13 @@ def _model_payload(engine):
         return None
     m, pc = engine["method"], (lambda v: round(v * 100, 1))
     a, d, cases = engine["assumptions"], engine["default_assumptions"], engine["cases"]
+    need = engine.get("price_needs")
     levers = []
     for k in valuation.LEVERS:
         lo, hi = _lever_bounds(m, k, a[k])
+        if need and need["assumptions"][k] * 100 > hi:
+            # The slider has to be able to reach what the price needs.
+            hi = round(min(valuation.LIMITS[m][k][1] * 100, need["assumptions"][k] * 100 + 5))
         levers.append({
             "key": k, "label": _LEVER_LABELS[m][k], "meaning": _LEVER_MEANING[m][k],
             "value": pc(a[k]), "default": pc(d[k]), "yours": k in engine["changed"],
@@ -7994,6 +8099,13 @@ def _model_payload(engine):
                    "present_value": round(y["present_value"])}
                   for y in cases["base"]["years"]],
     }
+    if need:
+        out["price_needs"] = {
+            "text": _price_needs_text(engine), "moved": need["moved"],
+            "assumptions": {k: round(need["assumptions"][k] * 100, 3) for k in valuation.LEVERS},
+            **({"margin_now_pct": pc(need["margin_now"]),
+                **{k: round(need[k]) for k in ("sales_now", "sales_year_ten", "sales_year_ten_needed",
+                                               "profit_year_ten_needed")}} if m == "cash_flow" else {})}
     if check:
         out["cash_check"] = {"model_year_one": round(check["model_year_one"]),
                              "reported": round(check["reported"])}
@@ -8801,6 +8913,8 @@ def analyze():
             "dcf_confidence_label":      dcf_conf_label,
             "dcf_confidence_strengths":  dcf_conf_strengths,
             "dcf_confidence_warnings":   dcf_conf_warnings,
+            "dcf_confidence_reasons":    engine["confidence_reasons"] if valued else [],
+            "not_counted":               _not_counted(ticker, price, iv_range_high, dcf_conf_level) if valued else None,
             # Discovery Layer, catalyst research
             "catalyst_insights":         catalyst_insights,
             "has_positive_catalyst":     has_positive_catalyst,
