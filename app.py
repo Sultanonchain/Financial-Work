@@ -6082,7 +6082,9 @@ def _analyze_cache_key(ticker, args):
     #
     # v9 carries what the price needs, what is not counted and the stricter
     # confidence label. No value changed, but some verdicts did.
-    return f"valus:analyze:v9:{ticker}|{relevant}"
+    #
+    # v10 carries what the price is made of and which assumption matters most.
+    return f"valus:analyze:v10:{ticker}|{relevant}"
 
 def _analyze_cache_get(key):
     # 1. Check Redis first (shared across all Vercel instances)
@@ -8093,6 +8095,10 @@ def _model_payload(engine):
                  "equity_risk_premium_pct": round(rate["equity_risk_premium"] * 100, 2),
                  "beta_used": round(rate["beta_used"], 2),
                  "debt_weight_pct": pc(rate["debt_weight"])},
+        # What a share is made of, and which assumption matters most.
+        "parts": {k: (round(v, 2) if not isinstance(v, bool) else v) for k, v in engine["parts"].items()},
+        "swings": [{"key": w["key"], "miss_pct": pc(w["miss"]), "low": round(w["low"], 2), "high": round(w["high"], 2)}
+                   for w in engine["swings"]],
         "years": [{"year": y["year"], "growth_pct": pc(y["growth"]), "sales": round(y["sales"]),
                    "margin_pct": pc(y["margin"]), "profit": round(y["profit"]), "tax": round(y["tax"]),
                    "reinvested": round(y["reinvested"]), "cash": round(y["cash"]),

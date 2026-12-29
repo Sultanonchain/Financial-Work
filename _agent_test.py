@@ -46,6 +46,8 @@ def payload(ticker="DEMO", valued=True):
         "dcf_confidence": "high" if valued else "not_applicable",
         "model": dict(version="3.0", method="cash_flow", method_label="Discounted cash flow", levers=levers, changed=[],
                       chance_worth_more_pct=91, runs=4000, wide_low=110.0, wide_high=210.0, implied_growth_pct=-1.5,
+                      parts={"as_it_is": 90.0, "expected": 60.0, "growth_adds": True, "rest": -50.0},
+                      swings=[{"key": "discount_rate", "miss_pct": 1.0, "low": 130.0, "high": 175.0}],
                       confidence_for=["4 years of accounts to go on."], confidence_against=[]) if valued else None,
     }
 
@@ -77,6 +79,7 @@ def main():
         "text": "Today's price needs sales to grow 40.0% a year for five years and a profit margin of 30.0%.",
         "moved": ["growth", "margin"], "assumptions": {"growth": 40.0, "margin": 30.0, "discount_rate": 9.0, "terminal_growth": 3.0},
         "margin_now_pct": 5.0, "sales_now": 104e9, "sales_year_ten": 279e9, "sales_year_ten_needed": 1.41e12})
+    hype["model"]["parts"] = {"as_it_is": 90.0, "expected": 60.0, "growth_adds": True, "rest": 750.0}
     STORE["HYPE"] = hype
     A.app.view_functions["analyze"] = fake_analyze
     A.analyze = fake_analyze
@@ -90,6 +93,12 @@ def main():
     check("what is left out", j["not_counted"].startswith("VALUS counts"), j.get("not_counted"))
     md = c.get("/stocks/HYPE.md").get_data(as_text=True)
     check("the markdown says it too", all(x in md for x in ("sanity check", "$104 billion", "$1.41 trillion", "VALUS counts")), md[-900:])
+    made = j["price_made_of"]
+    check("the three parts add up to the price", made["business_as_it_is"] + made["growth_valus_expects"] + made["the_rest"] == 900.0, made)
+    check("and are said in words", "$750.00 of today's price is not explained" in made["meaning"] and made["meaning"] in md, made)
+    cheap = c.get("/api/v1/valuation/DEMO").get_json()["price_made_of"]["meaning"]
+    check("a price below the estimate has no rest", "$50.00 less than that" in cheap and "not explained" not in cheap, cheap)
+    check("what matters most is in the markdown", "| Discount rate | 1 points | $130 to $175 |" in md, md[-700:])
     check("notes are plain words, each said once", j["notes"] == ["It is a cyclical business."]
           and md.count("The range is wide.") == 1 and "{'" not in c.get("/stocks/HYPE").text, j["notes"])
     check("growth alone leaves the margin empty", c.get("/api/v1/valuation/DEMO").get_json()["price_needs"]["margin_pct"] is None)

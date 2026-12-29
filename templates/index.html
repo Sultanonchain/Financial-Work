@@ -308,13 +308,8 @@
 <!-- ── HERO SEARCH ────────────────────────────────────────────────────── -->
 <section class="hero">
   <div class="container">
-    <div class="hero__grid">
     <div class="hero__lead">
-    <h1 class="hero__title" data-i18n-html="hero.title">What is this stock actually&nbsp;worth?</h1>
-    <p class="hero__subtitle" data-i18n="hero.subtitle">
-      The sanity check on the AI boom. Type any ticker to see what the business
-      looks worth, and what you have to believe to pay today's price.
-    </p>
+    <h1 class="hero__title" data-i18n-html="hero.title">What is this stock actually worth?</h1>
 
     <div class="search-shell">
       <form class="search-bar" id="searchForm" autocomplete="off" role="search">
@@ -356,34 +351,66 @@
           <span data-i18n="home.compare">Compare two or three stocks</span>
         </button>
       </div>
-
-    </div>
     </div>
 
-    <!-- A worked example, so the first screen shows what an answer looks like.
-         The company is invented and says so; the chart is drawn by glass.js. -->
-    <figure class="specimen">
-      <figcaption class="specimen__head">
-        <span class="specimen__name" data-i18n="spec.name">Example company</span>
-        <span class="specimen__tag" data-i18n="spec.tag">How to read a result</span>
-      </figcaption>
-      <div class="lens" id="specimenLens" data-worth="Fair value range" data-today="Today"></div>
-      <p class="specimen__read" data-i18n-html="spec.read"><strong>The glass is what the business looks worth. The line is the price.</strong> Here the price has fallen below our whole estimated range.</p>
-    </figure>
+    <p class="hero__subtitle" data-i18n="hero.subtitle">
+      The sanity check on the AI boom. Type any ticker to see what the business
+      looks worth, and what you have to believe to pay today's price.
+    </p>
     </div>
+  </div>
+</section>
 
-    <!-- Homepage Top Picks (replaces the former Discover heatmap).
-         Hidden until the /api/top_picks fetch returns enough A/B-grade
-         names; populated by loadHomepageTopPicks() on page boot. -->
-    <section class="home-toppicks hidden" id="homeTopPicks" aria-labelledby="homeTopPicksTitle">
+<!-- ── HOME PAGE, BELOW THE SEARCH ────────────────────────────────────────
+     Two invented companies, both labelled as examples: one share taken apart
+     (the reader can move a slider, static/js/model.js) and one year of prices
+     (static/js/glass.js). Everything here steps aside when a result is open. -->
+<div class="home" id="home">
+  <section class="home-part" aria-labelledby="demoTitle">
+    <div class="container">
+      <div class="home-part__head">
+        <h2 class="home-part__title" id="demoTitle" data-i18n-html="demo.title">A share costs $358. What&nbsp;do&nbsp;you&nbsp;get?</h2>
+        <p class="home-part__lead" data-i18n="demo.lead">An example company. The price is the whole block. Move the slider and see how much of it the business fills.</p>
+      </div>
+      <div class="split" id="demoSplit"></div>
+      <div class="demo-lever" id="demoLever"></div>
+    </div>
+  </section>
+
+  <section class="home-part" aria-labelledby="specTitle">
+    <div class="container">
+      <div class="home-part__head">
+        <h2 class="home-part__title" id="specTitle" data-i18n-html="spec.name">Sometimes it goes the&nbsp;other&nbsp;way.</h2>
+        <p class="home-part__lead" data-i18n-html="spec.read">Another example company. The glass is what the business looks worth. The line is the price, and it has fallen below the whole range.</p>
+      </div>
+      <figure class="specimen">
+        <div class="lens" id="specimenLens" data-worth="Fair value range" data-today="Today"></div>
+      </figure>
+    </div>
+  </section>
+
+  <!-- Homepage Top Picks (replaces the former Discover heatmap).
+       Hidden until the /api/top_picks fetch returns enough A/B-grade
+       names; populated by loadHomepageTopPicks() on page boot. -->
+  <section class="home-toppicks hidden" id="homeTopPicks" aria-labelledby="homeTopPicksTitle">
+    <div class="container">
       <div class="home-toppicks__head">
         <h2 class="home-toppicks__title" id="homeTopPicksTitle" data-i18n="home.topPicks">Top Picks</h2>
         <span class="home-toppicks__sub" data-i18n="home.topPicksSub">VALUS thinks these are the most undervalued right now</span>
       </div>
       <div class="home-toppicks__row" id="homeTopPicksRow"></div>
-    </section>
-  </div>
-</section>
+    </div>
+  </section>
+
+  <nav class="home-part home-links" aria-labelledby="linksTitle">
+    <div class="container">
+      <h2 class="home-part__title" id="linksTitle" data-i18n="links.title">Nothing is hidden.</h2>
+      <a href="/how-it-works"><strong data-i18n="footer.howItWorks">How it works</strong><span data-i18n="links.how">The whole idea in two minutes</span></a>
+      <a href="/methodology"><strong data-i18n="footer.methodology">Methodology</strong><span data-i18n="links.method">Every rule, every formula, and what it gets wrong</span></a>
+      <a href="/docs"><strong data-i18n="footer.ai">Use with AI</strong><span data-i18n="links.ai">Ask for a value from any AI agent, free</span></a>
+    </div>
+  </nav>
+</div>
 
 <!-- ── LOADING / ERROR ────────────────────────────────────────────────── -->
 <section class="container">
@@ -1008,6 +1035,13 @@
           </div>
         </div>
 
+        <!-- The price taken apart: the business as it is, the growth VALUS
+             expects, and the rest, all to scale (static/js/model.js). -->
+        <section class="price-split hidden" id="priceSplit" aria-labelledby="priceSplitTitle">
+          <h3 class="price-split__title" id="priceSplitTitle"></h3>
+          <div class="split" id="vSplit"></div>
+        </section>
+
         <!-- The price lens: the past year's price with today's range laid over
              it.  Hidden (is-plain) when there is no price history. -->
         <div class="verdict-card__lens">
@@ -1098,7 +1132,7 @@
                 <output class="sheet__value" id="shValue">N/A</output>
                 <span class="sheet__verdict" id="shVerdict"></span>
                 <span class="sheet__gap" id="shGap"></span>
-                <div class="gauge" id="shGauge" aria-hidden="true"><i class="gauge__glass"></i><i class="gauge__price"></i></div>
+                <div class="gauge" id="shGauge" aria-hidden="true"><i class="gauge__rest"></i><i class="gauge__glass"></i><i class="gauge__now"></i><i class="gauge__price"></i><i class="gauge__range"></i></div>
                 <dl class="gauge__key">
                   <div><dt data-i18n="sheet.range">Range</dt><dd id="shRange"></dd></div>
                   <div class="is-price"><dt data-i18n="sheet.price">Price today</dt><dd id="shPrice"></dd></div>
@@ -1110,10 +1144,28 @@
               </div>
               </div>
             </div>
-            <div class="table-wrap">
-              <table class="dt cases" id="casesTable"></table>
+            <details class="years">
+              <summary data-i18n="cases.open">See the cases side by side</summary>
+              <div class="table-wrap">
+                <table class="dt cases" id="casesTable"></table>
+              </div>
+              <p class="sheet__note" id="casesNote"></p>
+            </details>
+          </section>
+
+          <!-- What happens to the value when one number is off, or two are -->
+          <section class="off" id="offCard" data-tab="dcf">
+            <div class="off__one">
+              <h3 class="sheet__title" data-i18n="off.one">If one number is off</h3>
+              <p class="sheet__lead" id="swingsLead"></p>
+              <div class="swings" id="swings"></div>
             </div>
-            <p class="sheet__note" id="casesNote"></p>
+            <div class="off__two">
+              <h3 class="sheet__title" data-i18n="off.two">If two are off</h3>
+              <p class="sheet__lead" id="gridLead"></p>
+              <div class="table-wrap"><table class="grid25" id="gridTable"></table></div>
+              <p class="grid25__key"><span><i class="is-yes"></i><span data-i18n="grid.yes">Worth the price or more</span></span><span><i></i><span data-i18n="grid.no">Worth less than the price</span></span></p>
+            </div>
           </section>
 
           <!-- How the number is reached: follows the sliders above -->
@@ -1405,16 +1457,19 @@
 
 <!-- ── FOOTER ─────────────────────────────────────────────────────────── -->
 <footer class="site-footer">
-  <div class="container site-footer__inner">
-    <span>VALUS · <span data-i18n="footer.desc">Educational research tool · Data via Yahoo Finance · Not investment advice</span></span>
-    <nav class="site-footer__links" aria-label="Footer">
-      <a href="/how-it-works" data-i18n="footer.howItWorks">How it works</a>
-      <a href="/methodology" data-i18n="footer.methodology">Methodology</a>
-      <a href="/docs" data-i18n="footer.ai">Use with AI</a>
-      <a href="/terms" data-i18n="footer.terms">Terms</a>
-      <a href="/privacy" data-i18n="footer.privacy">Privacy</a>
-      <a href="mailto:contact@valusfinancial.com" data-i18n="footer.contact">Contact</a>
-    </nav>
+  <div class="container">
+    <div class="site-footer__inner">
+      <nav class="site-footer__links" aria-label="Footer">
+        <a href="/how-it-works" data-i18n="footer.howItWorks">How it works</a>
+        <a href="/methodology" data-i18n="footer.methodology">Methodology</a>
+        <a href="/docs" data-i18n="footer.ai">Use with AI</a>
+        <a href="/terms" data-i18n="footer.terms">Terms</a>
+        <a href="/privacy" data-i18n="footer.privacy">Privacy</a>
+        <a href="mailto:contact@valusfinancial.com" data-i18n="footer.contact">Contact</a>
+      </nav>
+      <span data-i18n="footer.desc">Educational research tool · Data via Yahoo Finance · Not investment advice</span>
+    </div>
+    <div class="site-footer__mark brand-name" aria-hidden="true">VALUS</div>
   </div>
 </footer>
 

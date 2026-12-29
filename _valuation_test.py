@@ -135,6 +135,23 @@ for times in (2.05, 2.2, 3, 5):
 slim = V.price_needs(GOOD["thin"]["facts"], GOOD["thin"]["assumptions"], GOOD["thin"]["value"] * 1.5)
 check("growth is tried before margins", slim["moved"] == ["growth"], str(slim["moved"]))
 
+section("What the price is made of")
+for n, r in GOOD.items():
+    p, price = r["parts"], FIRMS[n]["price"]
+    check(f"{n}: the three parts add up to the price", abs(p["as_it_is"] + p["expected"] + p["rest"] - price) < 1e-6, str(p))
+    check(f"{n}: no part of the value is below nothing", p["as_it_is"] >= 0 and p["expected"] >= 0, str(p))
+    s = r["swings"]
+    check(f"{n}: all four assumptions are weighed, heaviest first", {w["key"] for w in s} == set(V.LEVERS)
+          and [w["high"] - w["low"] for w in s] == sorted((w["high"] - w["low"] for w in s), reverse=True))
+    check(f"{n}: each swing goes around the estimate", all(w["low"] <= r["value"] + 1e-6 and w["high"] >= r["value"] - 1e-6 for w in s), str(s))
+f = GOOD["steady"]["facts"]
+flat = V.run(f, V.as_it_is(f, GOOD["steady"]["assumptions"]))
+check("as it is means the same sales every year", all(abs(y["sales"] - f["revenue"]) < 1 and y["reinvested"] == 0 for y in flat["years"]))
+check("a company losing money is worth nothing as it is", V.price_parts(f | {"margin_now": -.2}, GOOD["steady"]["assumptions"], 50.0, 80.0)["as_it_is"] == 0)
+poor = V.price_parts({**f, "sales_to_capital": .1, "edge": 0.0}, GOOD["steady"]["assumptions"],
+                     V.run({**f, "sales_to_capital": .1, "edge": 0.0}, GOOD["steady"]["assumptions"])["value"], 80.0)
+check("growth that costs more than it earns is not dressed up", poor["growth_adds"] is False and poor["expected"] == 0, str(poor))
+
 section("Your own assumptions")
 mine = V.value_company(FIRMS["steady"], {"growth": .02})
 check("a lower growth rate lowers the value", mine["value"] < GOOD["steady"]["value"])
@@ -177,6 +194,14 @@ if shutil.which("node"):
         for x, y in ((r["value"], value), (r["equity_value"], equity), (r["years"][9]["cash"], cash)):
             far += abs(x - y) > 1e-6 * max(1, abs(x))
     check(f"{len(jobs)} runs match", far == 0, f"{far} differ")
+    js = ("const m=require('./static/js/model.js');let s='';process.stdin.on('data',d=>s+=d).on('end',()=>"
+          "console.log(JSON.stringify(JSON.parse(s).map(([f,a])=>{const p=m.parts(f,a);return [p.as_it_is,p.expected,p.growth_adds]}))))")
+    got = json.loads(subprocess.run(["node", "-e", js], input=json.dumps(jobs), capture_output=True, text=True,
+                                    check=True, cwd=os.path.dirname(os.path.abspath(__file__))).stdout)
+    want = [V.price_parts(f, V.clamp_assumptions(f["method"], a), V.run(f, a)["value"]) for f, a in jobs]
+    far = [i for i, (w, g) in enumerate(zip(want, got)) if abs(w["as_it_is"] - g[0]) > 1e-6 * max(1, w["as_it_is"])
+           or abs(w["expected"] - g[1]) > 1e-6 * max(1, w["expected"]) or w["growth_adds"] != g[2]]
+    check("and split the price the same way", not far, str(far[:5]))
 else:
     print("  [SKIP] Node is not installed")
 

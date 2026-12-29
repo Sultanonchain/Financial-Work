@@ -82,7 +82,15 @@
     return out;
   }
 
-  if (typeof module !== "undefined" && module.exports) { module.exports = { run: run }; return; }
+  /* The business exactly as it stands: today's margin and no growth, ever.
+     The same rule as price_parts() in valuation.py. */
+  function parts(facts, assumptions) {
+    var value = run(facts, assumptions).value;
+    var still = run(facts, { growth: 0, margin: facts.margin_now, discount_rate: assumptions.discount_rate, terminal_growth: 0 }).value;
+    return { value: value, as_it_is: Math.min(still, value), expected: Math.max(value - still, 0), growth_adds: still < value };
+  }
+
+  if (typeof module !== "undefined" && module.exports) { module.exports = { run: run, parts: parts }; return; }
 
   /* ── 2. The sheet ──────────────────────────────────────────────────────── */
 
@@ -111,15 +119,108 @@
     return out;
   }
 
+  /* ── The price, taken apart ──────────────────────────────────────────────
+     One block, drawn to scale. When the price is higher than the estimate the
+     whole block is the price: dark for the business as it is, glass for the
+     growth VALUS expects, orange for the rest. When the price is lower the
+     block is the estimate and an orange line marks where the price stops.
+     p: {price, value, as_it_is, expected}, notes: {now, next, rest}         */
+  function split(host, p, notes) {
+    if (!host) return;
+    if (!host.firstChild) {
+      host.innerHTML = '<div class="split__ends" aria-hidden="true"><span class="split__worth"></span><span class="split__cost"></span></div>' +
+        '<div class="split__bar" aria-hidden="true"><i class="split__part is-now"><b></b></i><i class="split__part is-next"><b></b></i><i class="split__part is-rest"><b></b></i><i class="split__mark"></i></div>' +
+        '<dl class="split__key">' + ["now", "next", "rest"].map(function (k) {
+          return '<div class="is-' + k + '"><dt></dt><dd></dd><p></p></div>';
+        }).join("") + "</dl>";
+      if (root.ResizeObserver) new root.ResizeObserver(function () { fitSplit(host); }).observe(host);
+      // The words change width when the font arrives.
+      if (root.document.fonts && root.document.fonts.ready) root.document.fonts.ready.then(function () { fitSplit(host); });
+    }
+    var over = p.price > p.value, total = Math.max(p.price, p.value) || 1, rest = Math.max(p.price - p.value, 0);
+    var q = function (sel) { return host.querySelector(sel); };
+    // Whole dollars once a share costs $20: the parts are estimates.
+    var show = function (v) { return total >= 20 ? "$" + Math.round(v).toLocaleString("en-US") : "$" + v.toFixed(2); };
+    var share = function (v) { return v / total; };
+    [["now", p.as_it_is], ["next", p.expected], ["rest", rest]].forEach(function (x) {
+      var part = q(".split__part.is-" + x[0]);
+      part.style.width = share(x[1]) * 100 + "%";
+      part.firstChild.textContent = show(x[1]);
+    });
+    host.classList.toggle("is-under", !over);
+    q(".split__mark").style.left = share(p.price) * 100 + "%";
+    q(".split__worth").textContent = tr("split.worth", "Looks worth") + " " + show(p.value);
+    q(".split__cost").textContent = tr("split.price", "Price") + " " + fmtPrice(p.price);
+    host._at = [share(p.value), share(p.price)];
+
+    var names = { now: tr("split.now", "The business as it is"), next: tr("split.next", "The growth VALUS expects"),
+                  rest: over ? tr("split.rest", "The rest") : tr("split.pay", "What you pay") };
+    var sums = { now: show(p.as_it_is), next: show(p.expected), rest: over ? show(rest) : fmtPrice(p.price) };
+    ["now", "next", "rest"].forEach(function (k) {
+      var row = q(".split__key .is-" + k);
+      row.children[0].textContent = names[k];
+      row.children[1].textContent = sums[k];
+      row.children[2].innerHTML = notes[k] || "";
+    });
+    fitSplit(host);
+  }
+
+  // A figure is printed on its part only where it fits; the list under the
+  // block always has it. The two labels above never touch.
+  function fitSplit(host) {
+    var bar = host.querySelector(".split__bar"), W = bar.clientWidth;
+    if (!W) return;
+    host.querySelectorAll(".split__part").forEach(function (part) {
+      part.classList.toggle("is-tight", part.clientWidth < part.firstChild.scrollWidth + 20);
+    });
+    var a = host.querySelector(".split__worth"), b = host.querySelector(".split__cost"), at = host._at || [1, 1];
+    // On a phone the block runs to both edges of the screen; the words do not.
+    var pad = Math.max(0, (W - host.clientWidth) / 2);
+    var place = function (el, x) { return Math.max(pad, Math.min(W - pad - el.offsetWidth, x - el.offsetWidth)); };
+    var xa = place(a, at[0] * W), xb = place(b, at[1] * W), gap = 18;
+    if (at[0] < at[1]) xa = Math.min(xa, xb - gap - a.offsetWidth);
+    else xb = Math.min(xb, xa - gap - b.offsetWidth);
+    a.style.transform = "translateX(" + Math.max(pad, xa) + "px)";
+    b.style.transform = "translateX(" + Math.max(pad, xb) + "px)";
+    // Not enough room for both on one line: the price stays, it is the fact.
+    a.style.visibility = Math.min(xa, xb) < pad ? "hidden" : "";
+  }
+
+  function renderSplit(d, ready) {
+    var box = id("priceSplit"), m = d.model, price = d.current_price;
+    box.classList.toggle("hidden", !(ready && m.parts && price > 0));
+    if (box.classList.contains("hidden")) return;
+    var p = m.parts, value = d.intrinsic_value, book = m.method === "book_value", need = m.price_needs;
+    var lev = function (k) { return m.levers.filter(function (l) { return l.key === k; })[0].value; };
+    var a = need && need.assumptions, what = book ? "book value" : "sales", inside = price >= d.iv_range_low && price <= d.iv_range_high;
+    var g = lev("growth"), better = !book && need && lev("margin") - need.margin_now_pct >= 1;
+    var strong = function (t) { return "<strong>" + t + "</strong>"; };
+    var notes = {
+      now: book ? "What it owns, at the return it earns today, if it never grew again." : "Today's profit for ever, if it never grew again.",
+      next: !p.growth_adds ? "Nothing. Growing costs this business as much as it earns."
+        : (g < 0 ? "Sales falling " + strong((-g).toFixed(1) + "% a year") : (book ? "Book value" : "Sales") + " growing " + strong(g.toFixed(1) + "% a year")) + " for five years, then slowing" +
+          (better ? ", with better profit margins." : "."),
+      rest: price <= value ? "That is " + strong(fmtPrice(value - price)) + " less than it looks worth."
+        : inside ? "Still inside the range VALUS thinks is fair, " + fmtBand(d.iv_range_low, d.iv_range_high) + "."
+        : !a ? "Nothing in the model gets there."
+        : need.moved.join() === "growth" ? "To cover it, " + what + " would have to grow " + strong(a.growth.toFixed(1) + "% a year") + " instead."
+        : need.moved.join() === "margin" ? "To cover it, it would have to keep " + strong(Math.round(a.margin) + "\u00a2 of every $1") + " it sells."
+        : "To cover it, sales would have to grow " + strong(a.growth.toFixed(1) + "% a year") + " and " + strong(Math.round(a.margin) + "\u00a2 of every $1") + " would have to be profit."
+    };
+    id("priceSplitTitle").textContent = tr("split.title", "What the price is made of");
+    split(id("vSplit"), { price: price, value: value, as_it_is: p.as_it_is, expected: p.expected }, notes);
+  }
+
   function render(d) {
     var ready = !!(d.model && d.dcf_recompute_basis && d.dcf_recompute_basis.facts && !d.extreme_mos_flag);
-    ["sheet", "sumsCard"].forEach(function (x) { if (id(x)) id(x).classList.toggle("hidden", !ready); });
+    ["sheet", "sumsCard", "offCard"].forEach(function (x) { if (id(x)) id(x).classList.toggle("hidden", !ready); });
     var none = id("sheetNone");
     if (none) {
       none.classList.toggle("hidden", ready);
       id("sheetNoneText").textContent = ready ? "" : noneText(d);
     }
     S = null;
+    renderSplit(d, ready);
     renderChecks(d, ready);
     if (!ready) { id("sanity").classList.add("hidden"); return; }
     var basis = d.dcf_recompute_basis;
@@ -131,7 +232,81 @@
     });
     renderNeeds();
     renderSanity();
+    renderSwings();
     update();
+  }
+
+  /* If one number is off: each assumption moved by its own typical miss, the
+     one that matters most first. The line down the middle is VALUS's value. */
+  function renderSwings() {
+    var rows = S.model.swings || [], host = id("swings"), mid = S.d.intrinsic_value;
+    host.closest(".off__one").classList.toggle("hidden", !rows.length);
+    if (!rows.length) return;
+    var reach = Math.max.apply(null, rows.map(function (r) { return Math.max(mid - r.low, r.high - mid); })) || 1;
+    var name = function (k) { return tr("lever." + S.model.method + "." + k, lever(k).label); };
+    id("swingsLead").textContent = name(rows[0].key) + " matters most here. Off by " + points(rows[0].miss_pct) +
+      ", the value is " + fmtPriceCompact(rows[0].low) + " or " + fmtPriceCompact(rows[0].high) + ".";
+    host.innerHTML = rows.map(function (r) {
+      var left = (mid - r.low) / reach * 50, right = (r.high - mid) / reach * 50;
+      return '<div class="swing"><span class="swing__name">' + escHtml(name(r.key)) + "<small>off by " + points(r.miss_pct) + "</small></span>" +
+        '<span class="swing__low">' + fmtPriceCompact(r.low) + '</span><span class="swing__bar" aria-hidden="true"><i style="left:' + (50 - left) + "%;width:" + (left + right) + '%"></i></span>' +
+        '<span class="swing__high">' + fmtPriceCompact(r.high) + "</span></div>";
+    }).join("");
+  }
+  function points(v) { return v.toFixed(1) + (v === 1 ? " point" : " points"); }
+
+  /* If two are off: 25 pairs of growth and discount rate around VALUS's own,
+     with the reader's margin and long-run growth. Any of them can be tried. */
+  function grid() {
+    var host = id("gridTable"), price = S.d.current_price, miss = {};
+    (S.model.swings || []).forEach(function (r) { miss[r.key] = r.miss_pct / 100; });
+    var half = function (v, least) { return Math.max(least, Math.round(v * 200) / 200); };
+    var dg = half(miss.growth || 0.02, 0.01), dr = half(miss.discount_rate || 0.01, 0.005);
+    var steps = [-2, -1, 0, 1, 2], lim = LIMITS[S.facts.method], hits = 0;
+    var inside = function (k, v) { return Math.max(lim[k][0], Math.min(lim[k][1], v)); };
+    var cols = steps.map(function (n) { return inside("growth", S.base.growth + n * dg); });
+    var lines = steps.map(function (n) { return inside("discount_rate", S.base.discount_rate + n * dr); });
+    var near = function (a, b) { return Math.abs(a - b) < 0.0006; }, focus = "2,2";
+    var cells = lines.map(function (r, i) {
+      return cols.map(function (g, j) {
+        var v = run(S.facts, { growth: g, margin: S.now.margin, discount_rate: r, terminal_growth: S.now.terminal_growth }).value;
+        if (v >= price) hits++;
+        var on = near(g, S.now.growth) && near(r, S.now.discount_rate);
+        if (on) focus = i + "," + j;
+        return { g: g, r: r, v: v, on: on };
+      });
+    });
+    var growth = tr("lever." + S.model.method + ".growth", lever("growth").label), rate = tr("lever." + S.model.method + ".discount_rate", lever("discount_rate").label);
+    host.innerHTML = '<caption class="sr-only">' + escHtml(rate + " by " + growth) + '</caption><thead><tr><td></td><th scope="colgroup" colspan="5">' + escHtml(growth) + "</th></tr><tr><th scope=\"col\">" + escHtml(rate) + "</th>" +
+      cols.map(function (g) { return '<th scope="col">' + pct(g) + "</th>"; }).join("") + "</tr></thead><tbody>" +
+      cells.map(function (row, i) {
+        return '<tr><th scope="row">' + pct(lines[i]) + "</th>" + row.map(function (c, j) {
+          return '<td><button type="button" data-at="' + i + "," + j + '" tabindex="' + (focus === i + "," + j ? 0 : -1) + '" aria-pressed="' + c.on + '" class="' + (c.v >= price ? "is-yes" : "") + '">' +
+            fmtPriceCompact(c.v) + "</button></td>";
+        }).join("") + "</tr>";
+      }).join("") + "</tbody>";
+    id("gridLead").textContent = (hits === 0 ? "None of these 25 pairs reaches" : hits === 25 ? "All 25 of these pairs reach" : hits + " of these 25 pairs " + (hits === 1 ? "reaches" : "reach")) +
+      " today's price of " + fmtPrice(price) + ". Tap one to try it.";
+    host.onclick = function (e) {
+      var b = e.target.closest("button");
+      if (b) pick(b.dataset.at);
+    };
+    host.onkeydown = function (e) {
+      var go = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key], b = e.target.closest("button");
+      if (!go || !b) return;
+      e.preventDefault();
+      var at = b.dataset.at.split(",").map(Number), next = host.querySelector('[data-at="' + (at[0] + go[0]) + "," + (at[1] + go[1]) + '"]');
+      if (next) { b.tabIndex = -1; next.tabIndex = 0; next.focus(); }
+    };
+    function pick(at) {
+      var ij = at.split(","), c = cells[+ij[0]][+ij[1]];
+      moving++;
+      S.now = Object.assign({}, S.now, { growth: snap("growth", c.g), discount_rate: snap("discount_rate", c.r) });
+      ["growth", "discount_rate"].forEach(syncLever);
+      update();
+      var again = host.querySelector('[data-at="' + at + '"]');
+      if (again) again.focus({ preventScroll: true });
+    }
   }
 
   function noneText(d) {
@@ -355,8 +530,9 @@
     document.querySelectorAll("[data-start]").forEach(function (b) {
       b.setAttribute("aria-pressed", String(!!sameAs(caseOf(b.dataset.start))));
     });
-    gauge(lo, hi, price);
+    gauge(lo, hi, price, value);
     effects();
+    grid();
     sums(out, value);
   }
 
@@ -365,15 +541,20 @@
     growth: ["Modestly Overvalued", "over"], excellence: ["Overvalued", "over"], miracle: ["Deeply Overvalued", "down"]
   };
 
-  // One line from zero.  The glass is the range and slides as the reader
-  // drags; the orange mark is today's price and stays where it is.
-  function gauge(lo, hi, price) {
-    var top = Math.max(S.d.iv_range_high * 1.3, (price || 0) * 1.3, hi * 1.04);
+  // The same block as at the top of the page, following the sliders: dark for
+  // the business as it is, glass for what the reader's numbers add, orange for
+  // what is still not covered. The line under it is the range.
+  function gauge(lo, hi, price, value) {
+    var top = Math.max(S.d.iv_range_high * 1.06, (price || 0) * 1.06, hi * 1.02);
     var at = function (v) { return Math.max(0, Math.min(100, v / top * 100)) + "%"; };
-    var g = id("shGauge");
+    var g = id("shGauge"), p = parts(S.facts, S.now);
+    g.style.setProperty("--now", at(Math.min(p.as_it_is, value)));
+    g.style.setProperty("--v", at(value));
+    g.style.setProperty("--end", at(Math.max(price || 0, value)));
     g.style.setProperty("--lo", at(lo));
     g.style.setProperty("--hi", at(hi));
     g.style.setProperty("--p", at(price || 0));
+    g.classList.toggle("is-under", value >= price);
     id("shRange").textContent = fmtBand(lo, hi);
     id("shPrice").textContent = fmtPrice(price);
   }
@@ -494,8 +675,47 @@
     id("checksCard").classList.toggle("hidden", !rows.length);
   }
 
+  /* ── 3. The home page example ─────────────────────────────────────────────
+     An invented company with real sums behind it: the slider runs the same
+     model as every stock page. */
+  var EXAMPLE = {
+    price: 358, growth: 15.7, max: 60,
+    facts: { method: "cash_flow", revenue: 20e9, margin_now: 0.27, tax_now: 0.163265, tax_long: 0.21, sales_to_capital: 1.281167,
+             edge: 0.088987, market_rate: 0.0953, cash: 1.5255e9, debt: 2e9, other_claims: 0, shares: 1e9, survival: 1, margin_years: 5 },
+    rest: { margin: 0.27, discount_rate: 0.09951, terminal_growth: 0.03 }
+  };
+
+  function demo() {
+    var host = id("demoSplit"), box = id("demoLever");
+    if (!host || !box) return;
+    var old = box.querySelector("input"), at = old ? +old.value : EXAMPLE.growth;
+    box.innerHTML = '<label class="demo-lever__line" for="demoGrowth">' + escHtml(tr("demo.if", "If sales grow")) + ' <output for="demoGrowth"></output> ' +
+      escHtml(tr("demo.years", "a year for five years")) + '</label><div class="lever__track"><i class="lever__moved" aria-hidden="true"></i>' +
+      '<input id="demoGrowth" class="lever__range" type="range" min="0" max="' + EXAMPLE.max + '" step="0.1"/></div><p class="demo-lever__say" aria-live="polite"></p>';
+    var input = box.querySelector("input"), out = box.querySelector("output"), say = box.querySelector(".demo-lever__say");
+    input.value = at;
+    var draw = function () {
+      var g = +input.value, p = parts(EXAMPLE.facts, Object.assign({ growth: g / 100 }, EXAMPLE.rest)), price = EXAMPLE.price;
+      p.price = price;
+      split(host, p, {
+        now: escHtml(tr("demo.now", "Today's profit for ever, if it never grew again.")),
+        next: escHtml(tr("demo.next", "What growing adds, after paying for it.")),
+        rest: escHtml(p.value < price ? tr("demo.rest", "Not covered by anything yet.") : tr("demo.under", "Less than it looks worth."))
+      });
+      out.textContent = g.toFixed(g % 1 ? 1 : 0) + "%";
+      box.style.setProperty("--from", 0);
+      box.style.setProperty("--to", g / EXAMPLE.max);
+      var left = Math.round(price) - Math.round(p.value);
+      say.textContent = left > 0
+        ? tr("demo.say", "Then it looks worth ${v}. The other ${r} is hope.").replace("${v}", "$" + Math.round(p.value)).replace("${r}", "$" + left)
+        : tr("demo.full", "Then it looks worth ${v}, and the price makes sense.").replace("${v}", "$" + Math.round(p.value));
+    };
+    input.oninput = draw;
+    draw();
+  }
+
   root.ValusModel = {
-    run: run, render: render,
+    run: run, render: render, demo: demo,
     // The live price tick: redraw against the new price without losing the
     // reader's own assumptions.
     refresh: function () { if (S) { renderCases(); update(); } }

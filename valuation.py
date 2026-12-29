@@ -36,7 +36,7 @@ import math
 
 import numpy as np
 
-MODEL_VERSION = "3.1"
+MODEL_VERSION = "3.2"
 
 YEARS = 10
 HOLD_YEARS = 5          # growth holds this long before it starts to fade
@@ -314,6 +314,45 @@ def price_needs(facts, base, price):
                    sales_year_ten=ours["sales"], sales_year_ten_needed=need["sales"],
                    profit_year_ten_needed=need["profit"])
     return out
+
+
+# ── What the price is made of ───────────────────────────────────────────────
+
+def as_it_is(facts, base):
+    """The business exactly as it stands: today's margin, and no growth, ever."""
+    return clamp_assumptions(facts["method"], {
+        "growth": 0.0, "margin": facts["margin_now"],
+        "discount_rate": base["discount_rate"], "terminal_growth": 0.0})
+
+
+def price_parts(facts, base, value, price=None):
+    """
+    Split a share into what is already there, what VALUS expects next, and what
+    is left over. The three always add up to the price.
+
+      as_it_is   worth of the business if it never grew again
+      expected   what the growth and margins VALUS expects add to that
+      rest       price minus the estimate; negative when the price is lower
+
+    Growth can cost more than it earns. Then `as_it_is` is held at the estimate
+    and `growth_adds` is False, so no part is ever shown as less than nothing.
+    """
+    still = run(facts, as_it_is(facts, base))["value"]
+    out = {"as_it_is": min(still, value), "expected": max(value - still, 0.0),
+           "growth_adds": still < value}
+    if price and price > 0:
+        out["rest"] = price - value
+    return out
+
+
+def swings(facts, base, miss):
+    """How far the value moves when one assumption is off by one typical miss
+    and the other three are right. The one that matters most comes first."""
+    rows = []
+    for k in LEVERS:
+        ends = sorted(run(facts, {**base, k: base[k] + s * miss[k]})["value"] for s in (-1, 1))
+        rows.append({"key": k, "miss": miss[k], "low": ends[0], "high": ends[1]})
+    return sorted(rows, key=lambda r: r["low"] - r["high"])
 
 
 # ── Choosing the assumptions ────────────────────────────────────────────────
@@ -655,6 +694,8 @@ def value_company(d, overrides=None):
         "cases": {"low": low, "base": mid, "high": high},
         "simulation": sim, "implied_growth": ig,
         "price_needs": price_needs(f, base, price),
+        "parts": price_parts(f, base, mid["value"], price),
+        "swings": swings(f, base, miss),
         "confidence": level, "confidence_reasons": short, "notes": built["notes"] + cnotes,
         "why": built["why"], "rate": built["rate"], "changed": sorted(changed),
         "default_assumptions": built.get("default_base", base),

@@ -149,6 +149,23 @@ def brief(d, site):
                     if needs is not None else
                     "No growth rate gets to today's price by itself. It would also take higher margins or less risk."),
     }
+    parts, moves = m.get("parts"), m.get("swings") or []
+    if parts:
+        names = {l["key"]: l["label"] for l in m["levers"]}
+        rest = parts.get("rest")
+        out["price_made_of"] = {
+            "business_as_it_is": parts["as_it_is"], "growth_valus_expects": parts["expected"], "the_rest": rest,
+            "meaning": (
+                f"If it never grew again it would be worth {_money(parts['as_it_is'], ccy)} a share. "
+                + (f"The growth VALUS expects adds {_money(parts['expected'], ccy)}. " if parts["growth_adds"] else
+                   "Growing costs this business as much as it earns, so growth adds nothing. ")
+                + ("" if rest is None else
+                   f"The other {_money(rest, ccy)} of today's price is not explained by the estimate."
+                   if rest > 0 else f"Today's price is {_money(-rest, ccy)} less than that.")).strip(),
+        }
+        if moves:
+            out["matters_most"] = [{"key": w["key"], "name": names.get(w["key"], w["key"]), "off_by_points": w["miss_pct"],
+                                    "value_low": w["low"], "value_high": w["high"]} for w in moves]
     out["method"] = {
         "name": m["method_label"], "version": m["version"],
         "value_after_year_ten_pct": m.get("after_year_ten_pct"),
@@ -254,6 +271,14 @@ def markdown(b):
                 ["In ten years, as today's price needs", _big(n["yearly_sales_year_ten_needed"], ccy)]]))
         if b.get("not_counted"):
             out.append(b["not_counted"])
+        made = b.get("price_made_of")
+        if made:
+            out += ["## What the price is made of", made["meaning"]]
+        if b.get("matters_most"):
+            out += ["## Which assumption matters most", guide._md_table(
+                ["Assumption", "If it is off by", "The value would be"],
+                [[w["name"], f"{w['off_by_points']:g} points", f"{m(w['value_low'])} to {m(w['value_high'])}"]
+                 for w in b["matters_most"]])]
         c = b["confidence"]
         out += [f"## Confidence: {c['level']}",
                 "\n".join([f"- For: {x}" for x in c["for"]] + [f"- Against: {x}" for x in c["against"]])
@@ -407,6 +432,8 @@ FIELDS = [
     ["`price_needs.growth_pct`", "The yearly growth that would make today's price right. Null if nothing in the model does"],
     ["`price_needs.margin_pct`", "Null when growth alone explains the price. Otherwise the profit margin needed as well"],
     ["`price_needs.yearly_sales_year_ten_needed`", "Sales in year ten if the price is right. Compare it with `yearly_sales_now`"],
+    ["`price_made_of`", "A share in three parts: the business if it never grew again, what VALUS expects growth to add, and the rest. They add up to the price"],
+    ["`matters_most`", "How far the value moves when one assumption is wrong by a typical miss, biggest first"],
     ["`not_counted`", "What the estimate leaves out, when the price is above the range"],
     ["`other_views`", "Analysts' average target and a value from similar companies. Neither is used in the estimate"],
     ["`your_view`", "Only when you send assumptions: the value they give"],
@@ -477,6 +504,10 @@ def openapi(site):
                 price_needs=obj(growth_pct=num, valus_expects_pct=num, margin_pct=num, yearly_sales_now=num,
                                 yearly_sales_year_ten=num, yearly_sales_year_ten_needed=num,
                                 meaning={"type": "string"}),
+                price_made_of=obj(business_as_it_is=num, growth_valus_expects=num, the_rest=num, meaning={"type": "string"}),
+                matters_most={"type": "array", "items": obj(
+                    key={"type": "string", "enum": list(LEVERS)}, name={"type": "string"}, off_by_points=num,
+                    value_low=num, value_high=num)},
                 not_counted={"type": ["string", "null"]},
                 method=obj(name={"type": "string"}, version={"type": "string"}, value_after_year_ten_pct=num,
                            price_affects_estimate={"type": "boolean"}),

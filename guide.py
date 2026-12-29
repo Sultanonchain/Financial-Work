@@ -124,6 +124,20 @@ METHOD = [
               "the stock page: today, what VALUS expects, and what the price needs, side by side. It does not say "
               "the price is wrong. It says what has to come true for the price to be right."),
     ]),
+    ("parts", "What the price is made of", [
+        ("p", "Every share price is split into three parts that add up to it."),
+        ("list", [
+            "**The business as it is today.** The same model with today's profit margin and no growth at all, ever, "
+            "not even to keep up with rising prices.",
+            "**The growth VALUS expects.** What the four assumptions add on top of that.",
+            "**The rest.** Whatever is left of today's price. If it is large, people are paying for something "
+            "VALUS does not expect. If the price is below the estimate, there is no rest.",
+        ]),
+        ("p", "Growing is not always worth it. When a business earns less on new money than the risk calls for, "
+              "growth adds nothing, and the page says so."),
+        ("p", "The stock page also shows which assumption matters most. Each one is moved by its own typical "
+              "miss with the other three left alone, and the one that moves the value furthest comes first."),
+    ]),
     ("verdict", "Verdicts", [
         ("table", ["Verdict", "When it is used"], [
             ["Fairly Valued", "The price is inside the range"],
@@ -165,6 +179,8 @@ METHOD = [
     ]),
     ("changes", "What changed in version 3", [
         ("list", [
+            "Version 3.2 splits every price into the business as it is, the growth VALUS expects and the rest, "
+            "and shows which assumption matters most. No estimate changed.",
             "One model now makes every number on the page. Earlier versions mixed several methods and then "
             "adjusted the result, so parts of a page could disagree.",
             "Growth has to be paid for. Before, faster growth was free, which flattered fast growers.",

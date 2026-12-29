@@ -34,8 +34,23 @@
     var sync = function () {
       document.body.classList.toggle("is-viewing", open.some(shown));
       document.body.classList.toggle("is-page", pages.some(shown));
+      front();
     };
     var mo = new MutationObserver(sync);
+    // The header is orange while it sits on the orange front page.
+    var hero = document.querySelector(".hero"), bar = document.querySelector('meta[name="theme-color"]'), was = null;
+    var front = function () {
+      var on = !!hero && !hero.classList.contains("hidden") && !document.body.classList.contains("is-viewing") &&
+        !document.body.classList.contains("is-page") && hero.getBoundingClientRect().bottom > 64;
+      if (on === was) return;
+      was = on;
+      document.body.classList.toggle("is-front", on);
+      if (bar) bar.content = on ? "#ff5a0a" : "#ffffff";
+    };
+    if (hero) {
+      mo.observe(hero, { attributes: true, attributeFilter: ["class"] });
+      window.addEventListener("scroll", front, { passive: true });
+    }
     open.concat(pages).forEach(function (e) { mo.observe(e, { attributes: true, attributeFilter: ["class"] }); });
     sync();
   }

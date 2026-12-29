@@ -54,6 +54,25 @@
     </tbody>
   </table></div>
 
+  {% set m = b.price_made_of %}
+  {% if m and b.price %}
+  {% set top = [b.price, b.fair_value.per_share]|max %}
+  <h2>What the price is made of</h2>
+  <div class="split split--plain{% if m.the_rest <= 0 %} is-under{% endif %}">
+    <div class="split__bar" aria-hidden="true">
+      <i class="split__part is-now" style="width:{{ (m.business_as_it_is / top * 100)|round(2) }}%"></i>
+      <i class="split__part is-next" style="width:{{ (m.growth_valus_expects / top * 100)|round(2) }}%"></i>
+      <i class="split__mark" style="left:{{ (b.price / top * 100)|round(2) }}%"></i>
+    </div>
+    <dl class="split__key">
+      <div class="is-now"><dt>The business as it is</dt><dd>{{ money(whole(m.business_as_it_is), b.currency) }}</dd></div>
+      <div class="is-next"><dt>The growth VALUS expects</dt><dd>{{ money(whole(m.growth_valus_expects), b.currency) }}</dd></div>
+      <div class="is-rest"><dt>{% if m.the_rest > 0 %}The rest{% else %}What you pay{% endif %}</dt><dd>{% if m.the_rest > 0 %}{{ money(whole(m.the_rest), b.currency) }}{% else %}{{ money(b.price, b.currency) }}{% endif %}</dd></div>
+    </dl>
+  </div>
+  <p>{{ m.meaning }}</p>
+  {% endif %}
+
   <h2>The four assumptions</h2>
   <div class="table-wrap"><table class="dt">
     <thead><tr><td></td><th scope="col">VALUS</th><th scope="col">Low case</th><th scope="col">High case</th></tr></thead>
