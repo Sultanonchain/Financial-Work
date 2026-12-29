@@ -142,10 +142,14 @@
     // Whole dollars once a share costs $20: the parts are estimates.
     var show = function (v) { return total >= 20 ? "$" + Math.round(v).toLocaleString("en-US") : "$" + v.toFixed(2); };
     var share = function (v) { return v / total; };
+    // Rounded so that the parts add up to the two totals printed above them.
+    var unit = total >= 20 ? 1 : 0.01, near = function (v) { return Math.round(v / unit) * unit; };
+    var said = { now: near(p.as_it_is), rest: near(p.price) - near(p.value) };
+    said.next = near(p.value) - said.now;
     [["now", p.as_it_is], ["next", p.expected], ["rest", rest]].forEach(function (x) {
       var part = q(".split__part.is-" + x[0]);
       part.style.width = share(x[1]) * 100 + "%";
-      part.firstChild.textContent = show(x[1]);
+      part.firstChild.textContent = show(said[x[0]]);
     });
     host.classList.toggle("is-under", !over);
     q(".split__mark").style.left = share(p.price) * 100 + "%";
@@ -155,7 +159,7 @@
 
     var names = { now: tr("split.now", "The business as it is"), next: tr("split.next", "The growth VALUS expects"),
                   rest: over ? tr("split.rest", "The rest") : tr("split.pay", "What you pay") };
-    var sums = { now: show(p.as_it_is), next: show(p.expected), rest: over ? show(rest) : fmtPrice(p.price) };
+    var sums = { now: show(said.now), next: show(said.next), rest: over ? show(said.rest) : fmtPrice(p.price) };
     ["now", "next", "rest"].forEach(function (k) {
       var row = q(".split__key .is-" + k);
       row.children[0].textContent = names[k];
